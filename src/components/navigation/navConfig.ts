@@ -27,6 +27,7 @@ import {
   Bot,
   Headphones,
   LucideIcon,
+  Inbox,
 } from "lucide-react";
 
 export interface NavItem {
@@ -108,6 +109,11 @@ export const navConfig: NavItem[] = [
             name: "Carritos Abandonados",
             href: "/publimar/banderas/tienda/carritos-abandonados",
             icon: ShoppingCart,
+          },
+          {
+            name: "Consultas web",
+            href: "/publimar/banderas/tienda/consultas",
+            icon: Inbox,
           },
           {
             name: "Analytics",

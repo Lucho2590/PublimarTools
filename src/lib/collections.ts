@@ -45,6 +45,8 @@ const collections = {
   BOT_STOCK_ALERTS: "botStockAlerts",
   SETTINGS: "settings",
   PRICE_HISTORY: "priceHistory",
+  /** Formulario "Contactanos" de la web (lo escribe BanderasMDP). */
+  CONTACT_SUBMISSIONS: "contactSubmissions",
   // Cloud API (bandeja humana con coexistencia). Ver src/lib/whatsapp/*.
   WHATSAPP_INTEGRATION: "whatsappIntegration",
   WHATSAPP_CHANNELS: "whatsappChannels",
