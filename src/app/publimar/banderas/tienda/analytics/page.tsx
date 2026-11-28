@@ -58,6 +58,7 @@ import {
   Target,
   LayoutDashboard,
   Loader2,
+  Inbox,
 } from "lucide-react";
 
 // Formatear moneda
@@ -80,6 +81,7 @@ const tiendaNav = [
   { name: "Dashboard", href: "/publimar/banderas/tienda", icon: LayoutDashboard },
   { name: "Pedidos", href: "/publimar/banderas/tienda/pedidos", icon: Package, badge: true },
   { name: "Carritos", href: "/publimar/banderas/tienda/carritos-abandonados", icon: ShoppingCart, badge: true },
+  { name: "Consultas", href: "/publimar/banderas/tienda/consultas", icon: Inbox, badge: true },
   { name: "Analytics", href: "/publimar/banderas/tienda/analytics", icon: BarChart3 },
 ];
 

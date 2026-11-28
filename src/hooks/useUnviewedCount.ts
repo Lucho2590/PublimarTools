@@ -6,6 +6,7 @@ import {
   where,
   getCountFromServer,
 } from "firebase/firestore";
+import { countNewContactSubmissions } from "@/lib/contactSubmissions";
 
 export function useUnviewedCount() {
   const firestore = useFirestore();
@@ -28,16 +29,20 @@ export function useUnviewedCount() {
 
       // allSettled: si a una le falta el índice compuesto (aún no deployado),
       // la otra sigue contando en vez de anular todo el badge.
-      const [ordersRes, cartsRes] = await Promise.allSettled([
+      const [ordersRes, cartsRes, contactsRes] = await Promise.allSettled([
         getCountFromServer(unviewedOrdersQuery),
         getCountFromServer(unviewedCartsQuery),
+        // Consultas del formulario "Contactanos" de la web sin leer.
+        countNewContactSubmissions(firestore),
       ]);
 
       const ordersCount =
         ordersRes.status === "fulfilled" ? ordersRes.value.data().count : 0;
       const cartsCount =
         cartsRes.status === "fulfilled" ? cartsRes.value.data().count : 0;
-      const total = ordersCount + cartsCount;
+      const contactsCount =
+        contactsRes.status === "fulfilled" ? contactsRes.value : 0;
+      const total = ordersCount + cartsCount + contactsCount;
 
       // Actualizar en una transición para no bloquear la UI
       startTransition(() => {

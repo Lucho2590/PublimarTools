@@ -41,9 +41,11 @@ import {
   ArrowUpRight,
   ArrowDownRight,
   Loader2,
+  Inbox,
 } from "lucide-react";
 import { TEcommerceOrder } from "@/types/ecommerceOrder";
 import { TAbandonedCart } from "@/types/abandonedCart";
+import { countNewContactSubmissions } from "@/lib/contactSubmissions";
 
 // Helper para convertir Timestamp a Date
 const timestampToDate = (timestamp: any): Date | null => {
@@ -62,6 +64,7 @@ const tiendaNav = [
   { name: "Dashboard", href: "/publimar/banderas/tienda", icon: LayoutDashboard },
   { name: "Pedidos", href: "/publimar/banderas/tienda/pedidos", icon: Package, badge: true },
   { name: "Carritos", href: "/publimar/banderas/tienda/carritos-abandonados", icon: ShoppingCart, badge: true },
+  { name: "Consultas", href: "/publimar/banderas/tienda/consultas", icon: Inbox, badge: true },
   { name: "Analytics", href: "/publimar/banderas/tienda/analytics", icon: BarChart3 },
 ];
 
@@ -88,6 +91,7 @@ export default function TiendaDashboardPage() {
   // Contadores de no vistos
   const [unviewedOrdersCount, setUnviewedOrdersCount] = useState(0);
   const [unviewedCartsCount, setUnviewedCartsCount] = useState(0);
+  const [newContactsCount, setNewContactsCount] = useState(0);
 
   // Estados para tablas
   const [recentOrders, setRecentOrders] = useState<TEcommerceOrder[]>([]);
@@ -153,6 +157,11 @@ export default function TiendaDashboardPage() {
       const unviewedCarts = abandonedData.filter(cart => !cart.viewed);
       setUnviewedCartsCount(unviewedCarts.length);
 
+      // No bloquea el dashboard si falla (ej. reglas/índice de la colección).
+      countNewContactSubmissions(firestore)
+        .then(setNewContactsCount)
+        .catch((err) => console.error("Error contando consultas web:", err));
+
       const totalCartsSnap = await getCountFromServer(collection(firestore, "abandonedCarts"));
       const convertedCartsSnap = await getCountFromServer(
         query(collection(firestore, "abandonedCarts"), where("converted", "==", true))
@@ -171,6 +180,7 @@ export default function TiendaDashboardPage() {
   const getBadgeCount = (href: string) => {
     if (href.includes("pedidos")) return unviewedOrdersCount;
     if (href.includes("carritos")) return unviewedCartsCount;
+    if (href.includes("consultas")) return newContactsCount;
     return 0;
   };
 
