@@ -14,6 +14,12 @@ export enum EProductCategory {
     id: string;
     name: string;
     description?: string;
+    /** Se muestra en la web (tienda). Ausente = la web usa su lista de respaldo. Ver lib/categoryWeb.ts */
+    visibleEnWeb?: boolean;
+    /** Sus productos se fabrican a pedido: en la web nunca cuentan como "sin stock". */
+    aPedido?: boolean;
+    /** Orden en la web (menor primero). */
+    orden?: number;
     createdAt: Date;
     updatedAt: Date;
   };
