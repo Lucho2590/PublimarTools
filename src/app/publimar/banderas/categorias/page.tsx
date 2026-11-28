@@ -19,6 +19,7 @@ import {
   setCategoryWebOrder,
 } from '@/lib/categoryWeb';
 import CategoryWebProductsModal from './CategoryWebProductsModal';
+import CategoryImageModal from './CategoryImageModal';
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -39,7 +40,7 @@ import {
 import { Label } from "@/components/ui/label";
 import { toast } from "sonner";
 import collections from "@/lib/collections";
-import { Trash2, Edit, Globe, AlertTriangle, Hammer } from "lucide-react";
+import { Trash2, Edit, Globe, AlertTriangle, Hammer, ImagePlus } from "lucide-react";
 import { TProduct, TProductCategory } from "@/types/product";
 
 /** Input chico del orden en la web: guarda al salir o con Enter. Vacío = sin orden. */
@@ -149,6 +150,14 @@ export default function CategoriasPage() {
       (categories?.find((c: any) => c.id === webModalCategoryId) as unknown as TProductCategory) ??
       null,
     [categories, webModalCategoryId]
+  );
+
+  const [imageModalCategoryId, setImageModalCategoryId] = useState<string | null>(null);
+  const imageModalCategory = useMemo(
+    () =>
+      (categories?.find((c: any) => c.id === imageModalCategoryId) as unknown as TProductCategory) ??
+      null,
+    [categories, imageModalCategoryId]
   );
 
   const [togglingMadeToOrder, setTogglingMadeToOrder] = useState<string | null>(null);
@@ -343,7 +352,32 @@ export default function CategoriasPage() {
                 const madeToOrder = isCategoryMadeToOrder(typedCategory);
                 return (
                   <TableRow key={typedCategory.id}>
-                    <TableCell className="pl-10">{typedCategory.name}</TableCell>
+                    <TableCell className="pl-10">
+                      <div className="flex items-center gap-3">
+                        <button
+                          type="button"
+                          onClick={() => setImageModalCategoryId(typedCategory.id)}
+                          className="group relative h-10 w-10 shrink-0 overflow-hidden rounded-lg border border-slate-200 bg-slate-50 transition-colors hover:border-blue-400"
+                          title={
+                            typedCategory.imageUrl
+                              ? "Cambiar la imagen de la categoría"
+                              : "Sin imagen propia (la web usa la foto de un producto). Click para subir una."
+                          }
+                        >
+                          {typedCategory.imageUrl ? (
+                            <img
+                              src={typedCategory.imageUrl}
+                              alt=""
+                              loading="lazy"
+                              className="h-full w-full object-cover"
+                            />
+                          ) : (
+                            <ImagePlus className="m-auto h-4 w-4 text-slate-300 group-hover:text-blue-500" />
+                          )}
+                        </button>
+                        <span>{typedCategory.name}</span>
+                      </div>
+                    </TableCell>
                     <TableCell>
                       <button
                         type="button"
@@ -435,6 +469,12 @@ export default function CategoriasPage() {
           </Table>
         </CardContent>
       </Card>
+
+      <CategoryImageModal
+        category={imageModalCategory}
+        products={imageModalCategory ? productsByCategory.get(imageModalCategory.id) ?? [] : []}
+        onClose={() => setImageModalCategoryId(null)}
+      />
 
       <CategoryWebProductsModal
         category={webModalCategory}

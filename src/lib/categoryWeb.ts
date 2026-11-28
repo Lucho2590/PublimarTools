@@ -1,5 +1,7 @@
 import { doc, getDoc, updateDoc, serverTimestamp, deleteField, Firestore } from "firebase/firestore";
+import { ref, uploadBytes, getDownloadURL, deleteObject } from "firebase/storage";
 import collections from "@/lib/collections";
+import { storage } from "@/lib/firebase";
 import { TProductCategory } from "@/types/product";
 
 /**
@@ -9,6 +11,9 @@ import { TProductCategory } from "@/types/product";
  * categoría no tenga el campo cargado (ni true ni false), la web usa una lista
  * de respaldo. Acá replicamos esa misma regla para que el admin muestre lo que
  * realmente se ve hoy en la web.
+ *
+ * `imageUrl` es la portada de la categoría en la web (home, menú y chips de
+ * /tienda). Sin imagen propia, la web usa la foto de uno de sus productos.
  *
  * Lo mismo con `aPedido` (sus productos nunca cuentan como "sin stock" en la
  * web) y `orden` (orden en la web, menor primero; sin orden van después).
@@ -86,6 +91,58 @@ export async function setCategoryWebOrder(
     orden: orden === null ? deleteField() : orden,
     updatedAt: serverTimestamp(),
   });
+}
+
+/** Carpeta de Storage de las imágenes de categorías. */
+const CATEGORY_IMAGES_PREFIX = "categories/";
+
+/** Borra el archivo de Storage si la URL es una imagen de categoría subida desde acá. */
+async function deleteCategoryImageFile(url: string) {
+  const encodedPath = url.split("/o/")[1]?.split("?")[0];
+  if (!encodedPath) return;
+  const path = decodeURIComponent(encodedPath);
+  if (!path.startsWith(CATEGORY_IMAGES_PREFIX)) return;
+  try {
+    await deleteObject(ref(storage, path));
+  } catch (error) {
+    // Si ya no existe no importa: lo que manda es el campo en Firestore.
+    console.warn("No se pudo borrar la imagen anterior de la categoría:", error);
+  }
+}
+
+/**
+ * Sube la imagen de la categoría a Storage y la guarda en `imageUrl`.
+ * Si tenía una imagen anterior subida desde acá, la borra.
+ */
+export async function uploadCategoryImage(
+  firestore: Firestore,
+  category: Pick<TProductCategory, "id" | "imageUrl">,
+  file: File
+): Promise<string> {
+  const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_");
+  const storageRef = ref(storage, `${CATEGORY_IMAGES_PREFIX}${category.id}/${Date.now()}_${safeName}`);
+  await uploadBytes(storageRef, file, { contentType: file.type });
+  const url = await getDownloadURL(storageRef);
+  await updateDoc(doc(firestore, collections.products.CATEGORIES, category.id), {
+    imageUrl: url,
+    updatedAt: serverTimestamp(),
+  });
+  if (category.imageUrl && category.imageUrl !== url) {
+    await deleteCategoryImageFile(category.imageUrl);
+  }
+  return url;
+}
+
+/** Quita la imagen propia (la web vuelve a usar la foto de un producto). */
+export async function removeCategoryImage(
+  firestore: Firestore,
+  category: Pick<TProductCategory, "id" | "imageUrl">
+) {
+  await updateDoc(doc(firestore, collections.products.CATEGORIES, category.id), {
+    imageUrl: deleteField(),
+    updatedAt: serverTimestamp(),
+  });
+  if (category.imageUrl) await deleteCategoryImageFile(category.imageUrl);
 }
 
 /** Activa/desactiva una categoría en la web. */
