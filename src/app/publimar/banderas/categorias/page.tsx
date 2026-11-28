@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import Link from "next/link";
 import { useFirestore, useFirestoreCollectionData } from "reactfire";
 import {
@@ -10,7 +10,15 @@ import {
   updateDoc,
   serverTimestamp,
 } from "firebase/firestore";
-import { softDelete } from '@/lib/softDelete';
+import { softDelete, filterActive } from '@/lib/softDelete';
+import {
+  isCategoryMadeToOrder,
+  isCategoryVisibleInWeb,
+  setCategoryMadeToOrder,
+  setCategoryVisibleInWeb,
+  setCategoryWebOrder,
+} from '@/lib/categoryWeb';
+import CategoryWebProductsModal from './CategoryWebProductsModal';
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -31,8 +39,70 @@ import {
 import { Label } from "@/components/ui/label";
 import { toast } from "sonner";
 import collections from "@/lib/collections";
-import { Trash2, Edit } from "lucide-react";
-import { TProductCategory } from "@/types/product";
+import { Trash2, Edit, Globe, AlertTriangle, Hammer } from "lucide-react";
+import { TProduct, TProductCategory } from "@/types/product";
+
+/** Input chico del orden en la web: guarda al salir o con Enter. Vacío = sin orden. */
+function WebOrderInput({ category }: { category: TProductCategory }) {
+  const firestore = useFirestore();
+  const current = typeof category.orden === "number" ? String(category.orden) : "";
+  const [value, setValue] = useState(current);
+  const [saving, setSaving] = useState(false);
+
+  // Si cambia en Firestore (otro usuario / otra pestaña), reflejarlo.
+  const [lastSynced, setLastSynced] = useState(current);
+  if (current !== lastSynced) {
+    setLastSynced(current);
+    setValue(current);
+  }
+
+  const save = async () => {
+    const trimmed = value.trim();
+    if (trimmed === current) return;
+    const parsed = trimmed === "" ? null : Number(trimmed);
+    if (parsed !== null && (!Number.isInteger(parsed) || parsed < 0)) {
+      toast.error("El orden tiene que ser un número entero (0, 1, 2…)");
+      setValue(current);
+      return;
+    }
+    setSaving(true);
+    try {
+      await setCategoryWebOrder(firestore, category.id, parsed);
+      toast.success(
+        parsed === null
+          ? `"${category.name}" vuelve al orden por defecto en la web`
+          : `"${category.name}" queda en la posición ${parsed} de la web`
+      );
+    } catch (error) {
+      console.error("Error al guardar el orden:", error);
+      toast.error("No se pudo guardar el orden");
+      setValue(current);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Input
+      type="text"
+      inputMode="numeric"
+      value={value}
+      disabled={saving}
+      onChange={(e) => setValue(e.target.value.replace(/[^0-9]/g, ""))}
+      onBlur={save}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+        if (e.key === "Escape") {
+          setValue(current);
+          (e.target as HTMLInputElement).blur();
+        }
+      }}
+      placeholder="—"
+      className="h-8 w-16 text-center"
+      title="Orden en la web (menor primero). Vacío = después de las que tienen orden."
+    />
+  );
+}
 
 export default function CategoriasPage() {
   const [newCategory, setNewCategory] = useState("");
@@ -52,6 +122,85 @@ export default function CategoriasPage() {
       idField: "id",
     }
   );
+
+  const { data: rawProducts } = useFirestoreCollectionData(
+    collection(firestore, collections.PRODUCTS),
+    { idField: "id" }
+  );
+
+  // Productos activos agrupados por categoría.
+  const productsByCategory = useMemo(() => {
+    const map = new Map<string, TProduct[]>();
+    for (const p of filterActive(rawProducts as unknown as TProduct[])) {
+      for (const catId of p.categories ?? []) {
+        const list = map.get(catId);
+        if (list) list.push(p);
+        else map.set(catId, [p]);
+      }
+    }
+    return map;
+  }, [rawProducts]);
+
+  const [webModalCategoryId, setWebModalCategoryId] = useState<string | null>(null);
+  const [togglingWeb, setTogglingWeb] = useState<string | null>(null);
+
+  const webModalCategory = useMemo(
+    () =>
+      (categories?.find((c: any) => c.id === webModalCategoryId) as unknown as TProductCategory) ??
+      null,
+    [categories, webModalCategoryId]
+  );
+
+  const [togglingMadeToOrder, setTogglingMadeToOrder] = useState<string | null>(null);
+
+  const handleToggleMadeToOrder = async (category: TProductCategory) => {
+    const next = !isCategoryMadeToOrder(category);
+    setTogglingMadeToOrder(category.id);
+    try {
+      await setCategoryMadeToOrder(firestore, category.id, next);
+      toast.success(
+        next ? `"${category.name}" se fabrica a pedido` : `"${category.name}" ya no es a pedido`,
+        {
+          description: next
+            ? "En la web sus productos nunca figuran sin stock y llevan la etiqueta \"A pedido\"."
+            : "En la web sus productos vuelven a depender del stock.",
+        }
+      );
+    } catch (error) {
+      console.error("Error al cambiar 'a pedido':", error);
+      toast.error("No se pudo actualizar la categoría");
+    } finally {
+      setTogglingMadeToOrder(null);
+    }
+  };
+
+  const handleToggleWeb = async (category: TProductCategory) => {
+    const next = !isCategoryVisibleInWeb(category);
+    const onlineCount = (productsByCategory.get(category.id) ?? []).filter((p) => p.ecommerce).length;
+    setTogglingWeb(category.id);
+    try {
+      await setCategoryVisibleInWeb(firestore, category.id, next);
+      if (!next) {
+        toast.success(`"${category.name}" ya no se muestra en la web`, {
+          description: "Sus productos siguen en la tienda; solo se saca la categoría del menú y los filtros.",
+        });
+      } else if (onlineCount === 0) {
+        toast.warning(`"${category.name}" se activó en la web`, {
+          description: "Habilitá al menos un producto para el ecommerce: sin productos la categoría no se ve.",
+        });
+        setWebModalCategoryId(category.id);
+      } else {
+        toast.success(`"${category.name}" se muestra en la web`, {
+          description: `${onlineCount} ${onlineCount === 1 ? "producto habilitado" : "productos habilitados"}.`,
+        });
+      }
+    } catch (error) {
+      console.error("Error al cambiar la visibilidad en la web:", error);
+      toast.error("No se pudo actualizar la categoría");
+    } finally {
+      setTogglingWeb(null);
+    }
+  };
 
   const handleAddCategory = async () => {
     if (!newCategory.trim()) {
@@ -174,6 +323,10 @@ export default function CategoriasPage() {
             <TableHeader>
               <TableRow>
                 <TableHead className="pl-10">Nombre</TableHead>
+                <TableHead>Web</TableHead>
+                <TableHead>Productos en la web</TableHead>
+                <TableHead>A pedido</TableHead>
+                <TableHead>Orden</TableHead>
                 <TableHead className="pr-10 text-right">Acciones</TableHead>
               </TableRow>
             </TableHeader>
@@ -183,9 +336,73 @@ export default function CategoriasPage() {
                 ?.sort((a, b) => a.name.localeCompare(b.name))
                 ?.map((category) => {
                 const typedCategory = category as unknown as TProductCategory;
+                const inCategory = productsByCategory.get(typedCategory.id) ?? [];
+                const onlineCount = inCategory.filter((p) => p.ecommerce).length;
+                const visible = isCategoryVisibleInWeb(typedCategory);
+                const isDefault = typeof typedCategory.visibleEnWeb !== "boolean";
+                const madeToOrder = isCategoryMadeToOrder(typedCategory);
                 return (
                   <TableRow key={typedCategory.id}>
                     <TableCell className="pl-10">{typedCategory.name}</TableCell>
+                    <TableCell>
+                      <button
+                        type="button"
+                        disabled={togglingWeb === typedCategory.id}
+                        onClick={() => handleToggleWeb(typedCategory)}
+                        className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors disabled:opacity-50 ${
+                          visible
+                            ? "border-blue-200 bg-blue-50 text-blue-700"
+                            : "border-slate-200 bg-white text-slate-400 hover:text-slate-600"
+                        }`}
+                        title={
+                          (visible ? "Ocultar de la web" : "Mostrar en la web") +
+                          (isDefault ? " (hoy usa la configuración por defecto de la web)" : "")
+                        }
+                      >
+                        <Globe className={`h-3.5 w-3.5 ${visible ? "text-blue-500" : ""}`} />
+                        {visible ? "En la web" : "Oculta"}
+                      </button>
+                    </TableCell>
+                    <TableCell>
+                      <button
+                        type="button"
+                        onClick={() => setWebModalCategoryId(typedCategory.id)}
+                        className="inline-flex items-center gap-1.5 text-sm text-slate-600 hover:text-blue-700 hover:underline"
+                        title="Ver productos y habilitarlos para el ecommerce"
+                      >
+                        {visible && onlineCount === 0 && (
+                          <AlertTriangle
+                            className="h-4 w-4 text-amber-500"
+                            aria-label="Sin productos en la web: la categoría no se ve"
+                          />
+                        )}
+                        {onlineCount} de {inCategory.length}
+                      </button>
+                    </TableCell>
+                    <TableCell>
+                      <button
+                        type="button"
+                        disabled={togglingMadeToOrder === typedCategory.id}
+                        onClick={() => handleToggleMadeToOrder(typedCategory)}
+                        className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors disabled:opacity-50 ${
+                          madeToOrder
+                            ? "border-violet-200 bg-violet-50 text-violet-700"
+                            : "border-slate-200 bg-white text-slate-400 hover:text-slate-600"
+                        }`}
+                        title={
+                          (madeToOrder
+                            ? "Sus productos nunca figuran sin stock en la web. Click para desactivar."
+                            : "Marcar como a pedido: en la web sus productos nunca figuran sin stock.") +
+                          (typeof typedCategory.aPedido !== "boolean" ? " (hoy usa la configuración por defecto de la web)" : "")
+                        }
+                      >
+                        <Hammer className={`h-3.5 w-3.5 ${madeToOrder ? "text-violet-500" : ""}`} />
+                        {madeToOrder ? "A pedido" : "Con stock"}
+                      </button>
+                    </TableCell>
+                    <TableCell>
+                      <WebOrderInput category={typedCategory} />
+                    </TableCell>
                     <TableCell className="pr-8 text-right">
                       <Button
                         onClick={() =>
@@ -218,6 +435,12 @@ export default function CategoriasPage() {
           </Table>
         </CardContent>
       </Card>
+
+      <CategoryWebProductsModal
+        category={webModalCategory}
+        products={webModalCategory ? productsByCategory.get(webModalCategory.id) ?? [] : []}
+        onClose={() => setWebModalCategoryId(null)}
+      />
     </div>
   );
 }

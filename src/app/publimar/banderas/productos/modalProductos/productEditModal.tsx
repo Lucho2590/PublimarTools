@@ -51,6 +51,7 @@ import collections from "@/lib/collections";
 import { TProduct, TProductCategory, TProductGroup, TProductVariant } from "@/types/product";
 import { Trash2, Bell, ShoppingCartIcon, Upload, X, Image as ImageIcon, PackageCheck, PackageX, Plus } from "lucide-react";
 import { generateSlug } from "@/lib/utils";
+import { ensureCategoriesVisibleInWeb, describeActivatedCategories } from "@/lib/categoryWeb";
 
 interface ProductEditModalProps {
   isOpen: boolean;
@@ -454,7 +455,20 @@ export default function ProductEditModal({
         correlationId
       );
 
-      toast.success("Producto actualizado con éxito");
+      // Producto en la web → sus categorías también. Si recién se habilita,
+      // todas; si ya estaba online, solo las categorías nuevas que se le sumaron.
+      let activatedCategories: string[] = [];
+      if (productData.ecommerce) {
+        const beforeCategories: string[] = before?.ecommerce ? (before?.categories ?? []) : [];
+        const toActivate = productData.categories.filter((c) => !beforeCategories.includes(c));
+        if (toActivate.length) {
+          activatedCategories = await ensureCategoriesVisibleInWeb(firestore, toActivate);
+        }
+      }
+
+      toast.success("Producto actualizado con éxito", {
+        description: describeActivatedCategories(activatedCategories) ?? undefined,
+      });
       onProductUpdated?.();
       onClose();
     } catch (error) {

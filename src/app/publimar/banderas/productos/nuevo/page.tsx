@@ -28,6 +28,7 @@ import { toast } from "sonner";
 import collections from "@/lib/collections";
 import { TProductCategory, TProductGroup, TProductVariant } from "@/types/product";
 import { Trash2, PackageCheck, PackageX } from "lucide-react";
+import { ensureCategoriesVisibleInWeb, describeActivatedCategories } from "@/lib/categoryWeb";
 import { generateSlug } from "@/lib/utils";
 import { recordPriceChanges } from "@/lib/priceHistory";
 import { EPriceChangeSource, TPriceChangeInput } from "@/types/priceHistory";
@@ -183,7 +184,14 @@ export default function NuevoProductoPage() {
         EPriceChangeSource.CREACION
       );
 
-      toast.success("Producto creado exitosamente");
+      // Producto en la web → sus categorías también.
+      const activatedCategories = formData.ecommerce
+        ? await ensureCategoriesVisibleInWeb(firestore, formData.categories)
+        : [];
+
+      toast.success("Producto creado exitosamente", {
+        description: describeActivatedCategories(activatedCategories) ?? undefined,
+      });
       router.push("/publimar/banderas/productos");
     } catch (error) {
       console.error("Error al crear producto:", error);
