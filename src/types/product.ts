@@ -20,6 +20,8 @@ export enum EProductCategory {
     aPedido?: boolean;
     /** Orden en la web (menor primero). */
     orden?: number;
+    /** Imagen de portada en la web (URL). Ausente = la web usa la foto de uno de sus productos. */
+    imageUrl?: string;
     createdAt: Date;
     updatedAt: Date;
   };
