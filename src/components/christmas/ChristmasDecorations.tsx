@@ -170,13 +170,29 @@ export function SantaHat({ className }: { className?: string }) {
 /* Saludo + botón para apagar/prender (solo en temporada).             */
 /* ------------------------------------------------------------------ */
 
+const GREETINGS = {
+  navidad: { emoji: "🎄", text: "¡Felices fiestas!", title: "Psst… dicen que Papá Noel anda dando vueltas por acá 👀" },
+  anionuevo: { emoji: "🥂", text: "¡Feliz año nuevo!", title: "Tocá para más fuegos artificiales 🎆" },
+  reyes: { emoji: "👑", text: "¡Felices Reyes!", title: "Los Reyes andan cerca… sacudí el mouse 🐪" },
+} as const;
+
 export function ChristmasGreeting({ className }: { className?: string }) {
-  const { enabled } = useChristmas();
+  const { enabled, holiday, launchFireworks } = useChristmas();
   if (!enabled) return null;
+  const g = GREETINGS[holiday];
+  const clickable = holiday === "anionuevo";
   return (
-    <span className={cn("inline-flex items-center gap-1.5 whitespace-nowrap text-sm font-medium text-red-700", className)}>
-      <span aria-hidden>🎄</span>
-      ¡Felices fiestas!
+    <span
+      title={g.title}
+      onClick={clickable ? launchFireworks : undefined}
+      className={cn(
+        "inline-flex select-none items-center gap-1.5 whitespace-nowrap text-sm font-medium text-red-700",
+        clickable && "cursor-pointer hover:text-red-600",
+        className,
+      )}
+    >
+      <span aria-hidden>{g.emoji}</span>
+      {g.text}
     </span>
   );
 }
