@@ -1,6 +1,11 @@
 'use client';
 
 import { Menu } from "lucide-react";
+import {
+  ChristmasGarland,
+  ChristmasGreeting,
+  ChristmasToggle,
+} from "@/components/christmas/ChristmasDecorations";
 
 interface MobileHeaderProps {
   userEmail?: string | null;
@@ -9,7 +14,7 @@ interface MobileHeaderProps {
 
 export function MobileHeader({ userEmail, onToggleSidebar }: MobileHeaderProps) {
   return (
-    <header className="bg-white shadow-sm">
+    <header className="relative z-10 bg-white shadow-sm">
       <div className="px-4 py-3 flex items-center justify-between">
         <div className="flex items-center gap-4">
           <button
@@ -19,15 +24,18 @@ export function MobileHeader({ userEmail, onToggleSidebar }: MobileHeaderProps) 
           >
             <Menu className="h-6 w-6" />
           </button>
+          <ChristmasGreeting />
         </div>
-        <div className="flex items-center">
+        <div className="flex items-center gap-2">
           {userEmail && (
             <span className="mr-4 hidden md:inline text-sm text-muted-foreground">
               {userEmail}
             </span>
           )}
+          <ChristmasToggle />
         </div>
       </div>
+      <ChristmasGarland />
     </header>
   );
 }

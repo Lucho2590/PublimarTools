@@ -230,3 +230,47 @@ input[type="number"] {
 .leaflet-container {
   background: transparent;
 }
+
+/* ---------- Decoración navideña (src/components/christmas) ---------- */
+@keyframes xmasTwinkle {
+  0%, 100% {
+    opacity: 1;
+    filter: drop-shadow(0 0 3px var(--bulb-color));
+  }
+  50% {
+    opacity: 0.45;
+    filter: none;
+  }
+}
+.xmas-bulb {
+  animation: xmasTwinkle 2.4s ease-in-out infinite;
+}
+
+@keyframes xmasFall {
+  from { transform: translateY(0); }
+  to { transform: translateY(105vh); }
+}
+@keyframes xmasSway {
+  from { transform: translateX(calc(var(--sway) * -1)); }
+  to { transform: translateX(var(--sway)); }
+}
+.xmas-flake-fall {
+  animation-name: xmasFall;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+}
+.xmas-flake-sway {
+  animation-name: xmasSway;
+  animation-timing-function: ease-in-out;
+  animation-iteration-count: infinite;
+  animation-direction: alternate;
+}
+@media (prefers-reduced-motion: reduce) {
+  .xmas-bulb,
+  .xmas-flake-sway {
+    animation: none;
+  }
+  .xmas-flake-fall {
+    display: none;
+  }
+}
