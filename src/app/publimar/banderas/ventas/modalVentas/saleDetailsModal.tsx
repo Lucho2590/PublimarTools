@@ -91,7 +91,8 @@ import { toast } from "sonner";
 import { Textarea } from "@/components/ui/textarea";
 import { DialogFooter } from "@/components/ui/dialog";
 import { useClients } from "@/hooks/useClients";
-import { EClientSection } from "@/types/client";
+import { EClientSection, TClient } from "@/types/client";
+import { SaleClientInfo } from "./SaleClientInfo";
 import { useAuditLog } from "@/hooks/useAuditLog";
 import {
   buildChanges,
@@ -2166,12 +2167,22 @@ export function SaleDetailsModal({
                           )}
                         </div>
                       )}
-                      {!isEditing && typedSale?.clientName && (
-                        <p>
-                          <span className="font-medium">Cliente:</span>{" "}
-                          {typedSale.clientName}
-                        </p>
-                      )}
+                      {!isEditing &&
+                        (typedSale?.clientName || typedSale?.clientId) && (
+                          <div className="space-y-1">
+                            <p className="font-medium">Cliente:</p>
+                            <SaleClientInfo
+                              sale={typedSale}
+                              client={
+                                typedSale.clientId
+                                  ? (clients as TClient[] | undefined)?.find(
+                                      (c) => c.id === typedSale.clientId,
+                                    )
+                                  : null
+                              }
+                            />
+                          </div>
+                        )}
                       {isEditing && (
                         <div className="flex items-center gap-2">
                           <Label className="text-sm font-medium">
