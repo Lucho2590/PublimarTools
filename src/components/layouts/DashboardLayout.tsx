@@ -14,6 +14,7 @@ import {
   ChristmasGreeting,
   ChristmasToggle,
 } from "@/components/christmas/ChristmasDecorations";
+import { ChristmasEasterEggsLayer } from "@/components/christmas/ChristmasEasterEggs";
 
 interface IDashboardLayoutProps {
   children: ReactNode;
@@ -125,6 +126,8 @@ export default function DashboardLayout({ children }: IDashboardLayoutProps) {
           <div className="max-w-7xl mx-auto">{children}</div>
         </main>
       </div>
+      {/* Easter eggs navideños (ver ChristmasContext) */}
+      <ChristmasEasterEggsLayer />
     </div>
     </ChristmasProvider>
     </WhatsappAttentionProvider>

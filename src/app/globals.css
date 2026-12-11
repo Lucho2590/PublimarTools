@@ -265,9 +265,200 @@ input[type="number"] {
   animation-iteration-count: infinite;
   animation-direction: alternate;
 }
+
+/* Easter eggs y arbolito */
+.xmas-blizzard-flake {
+  filter: drop-shadow(0 0 1.5px rgba(30, 64, 175, 0.55));
+}
+
+@keyframes xmasLogoPop {
+  0% { transform: scale(1) rotate(0); }
+  30% { transform: scale(0.82) rotate(-8deg); }
+  65% { transform: scale(1.12) rotate(6deg); }
+  100% { transform: scale(1) rotate(0); }
+}
+.xmas-logo-pop {
+  animation: xmasLogoPop 0.35s ease-out;
+}
+
+@keyframes xmasGallop {
+  from { transform: rotate(-16deg); }
+  to { transform: rotate(16deg); }
+}
+.xmas-gallop {
+  transform-box: fill-box;
+  transform-origin: 50% 0%;
+  animation: xmasGallop 0.34s ease-in-out infinite alternate;
+}
+
+@keyframes xmasWave {
+  from { transform: rotate(-12deg); }
+  to { transform: rotate(14deg); }
+}
+.xmas-wave {
+  transform-box: view-box;
+  transform-origin: 86px 43px;
+  animation: xmasWave 0.45s ease-in-out infinite alternate;
+}
+
+@keyframes xmasRedNose {
+  0%, 100% { filter: drop-shadow(0 0 2px #ef4444); }
+  50% { filter: drop-shadow(0 0 7px #f87171); }
+}
+.xmas-red-nose {
+  animation: xmasRedNose 0.9s ease-in-out infinite;
+}
+
+@keyframes xmasSparkle {
+  from { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+  to { opacity: 0; transform: translate(-50%, calc(-50% + 36px)) scale(0.2) rotate(90deg); }
+}
+.xmas-sparkle {
+  position: absolute;
+  line-height: 1;
+  pointer-events: none;
+  text-shadow: 0 0 5px currentColor, 0 0 1px rgba(120, 53, 15, 0.5);
+  animation: xmasSparkle 1.2s ease-out forwards;
+}
+
+@keyframes xmasHoHo {
+  0%, 22% { opacity: 0; transform: translateY(6px) scale(0.8); }
+  30%, 72% { opacity: 1; transform: translateY(0) scale(1); }
+  80%, 100% { opacity: 0; transform: translateY(-4px) scale(0.9); }
+}
+.xmas-hoho {
+  opacity: 0;
+  animation-name: xmasHoHo;
+  animation-timing-function: ease-out;
+  animation-fill-mode: forwards;
+}
+
+@keyframes xmasTwinkleStar {
+  0%, 100% { opacity: 0.9; }
+  50% { opacity: 0.25; }
+}
+.xmas-twinkle {
+  animation: xmasTwinkleStar 3s ease-in-out infinite;
+}
+
+.xmas-star-glow {
+  filter: drop-shadow(0 0 3px rgba(250, 204, 21, 0.8));
+}
+.xmas-saber {
+  filter: drop-shadow(0 0 3px var(--bulb-color)) drop-shadow(0 0 1px var(--bulb-color));
+}
+
+@keyframes xmasOrnamentPop {
+  0% { transform: scale(0); }
+  60% { transform: scale(1.3); }
+  100% { transform: scale(1); }
+}
+.xmas-ornament-pop {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: xmasOrnamentPop 0.35s ease-out;
+}
+
+/* Reyes: camellos caminando */
+.xmas-walk {
+  transform-box: fill-box;
+  transform-origin: 50% 0%;
+  animation: xmasGallop 0.6s ease-in-out infinite alternate;
+}
+
+/* Lluvia de regalos / adornos */
+@keyframes xmasRainFall {
+  from { transform: translateY(0) rotate(0deg); }
+  to { transform: translateY(110vh) rotate(var(--spin)); }
+}
+.xmas-rain-fall {
+  animation-name: xmasRainFall;
+  animation-timing-function: cubic-bezier(0.45, 0, 0.9, 0.7);
+  animation-fill-mode: both;
+}
+
+/* Fuegos artificiales */
+@keyframes xmasFadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+.xmas-fireworks-in {
+  animation: xmasFadeIn 0.7s ease-out;
+}
+@keyframes xmasNewYear {
+  0%, 6% { opacity: 0; transform: scale(0.6); }
+  14% { opacity: 1; transform: scale(1.08); }
+  20%, 85% { opacity: 1; transform: scale(1); }
+  100% { opacity: 0; transform: scale(1.1); }
+}
+.xmas-new-year {
+  animation: xmasNewYear 9s ease-out forwards;
+}
+
+/* Reno espía */
+@keyframes xmasPeekUp {
+  0% { transform: translateY(100%); }
+  70% { transform: translateY(-6%); }
+  100% { transform: translateY(18%); }
+}
+@keyframes xmasPeekDown {
+  from { transform: translateY(18%); }
+  to { transform: translateY(105%); }
+}
+@keyframes xmasPeekCaught {
+  0% { transform: translateY(18%) rotate(0); }
+  30% { transform: translateY(-40%) rotate(-12deg); }
+  100% { transform: translateY(110%) rotate(20deg); }
+}
+.xmas-peek-up {
+  animation: xmasPeekUp 0.7s ease-out forwards;
+}
+.xmas-peek-down {
+  animation: xmasPeekDown 0.8s ease-in forwards;
+}
+.xmas-peek-caught {
+  animation: xmasPeekCaught 1.2s ease-in forwards;
+}
+@keyframes xmasEyes {
+  0%, 40% { transform: translateX(0); }
+  50%, 80% { transform: translateX(-3px); }
+  90%, 100% { transform: translateX(0); }
+}
+.xmas-eyes {
+  animation: xmasEyes 3s ease-in-out infinite;
+}
+
+/* Regalo nuevo en el sidebar */
+@keyframes xmasGiftWiggle {
+  0%, 70%, 100% { transform: rotate(0) scale(1); }
+  75% { transform: rotate(-14deg) scale(1.15); }
+  82% { transform: rotate(12deg) scale(1.15); }
+  89% { transform: rotate(-8deg) scale(1.08); }
+}
+.xmas-gift-wiggle {
+  animation: xmasGiftWiggle 2.2s ease-in-out infinite;
+}
+@keyframes xmasNavAppear {
+  0% { opacity: 0; transform: translateX(-12px) scale(0.9); }
+  60% { opacity: 1; transform: translateX(3px) scale(1.04); }
+  100% { opacity: 1; transform: none; }
+}
+.xmas-nav-appear {
+  animation: xmasNavAppear 0.6s ease-out;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .xmas-bulb,
-  .xmas-flake-sway {
+  .xmas-flake-sway,
+  .xmas-gallop,
+  .xmas-wave,
+  .xmas-red-nose,
+  .xmas-twinkle,
+  .xmas-logo-pop,
+  .xmas-ornament-pop,
+  .xmas-walk,
+  .xmas-eyes,
+  .xmas-gift-wiggle {
     animation: none;
   }
   .xmas-flake-fall {
