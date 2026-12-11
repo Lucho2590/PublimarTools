@@ -11,6 +11,7 @@ import { cn } from "@/lib/utils";
 import { useAuth } from "@/contexts/AuthContext";
 import { canAccessRoute } from "@/lib/permissions";
 import { EUserRole } from "@/types/user";
+import { ChristmasSnow, SantaHat } from "@/components/christmas/ChristmasDecorations";
 
 function filterNavByRole(
   items: TNavItem[],
@@ -56,19 +57,23 @@ export function SidebarContent({
 
   return (
     <TooltipProvider>
-      <div className="flex flex-col h-full bg-blue-950 text-white">
+      <div className="relative flex flex-col h-full bg-blue-950 text-white">
+        <ChristmasSnow />
         {/* Header */}
         <div className={cn("p-4", isOpen ? "flex items-center justify-between" : "flex flex-col items-center gap-2")}>
           {isOpen ? (
             <>
               <div className="flex items-center gap-3">
-                <Image
-                  src="/imagenes/favicon-publimar-tools.png"
-                  alt="PublimarTools"
-                  width={32}
-                  height={32}
-                  className="rounded-lg"
-                />
+                <div className="relative shrink-0">
+                  <Image
+                    src="/imagenes/favicon-publimar-tools.png"
+                    alt="PublimarTools"
+                    width={32}
+                    height={32}
+                    className="rounded-lg"
+                  />
+                  <SantaHat className="-top-[13px] -left-[9px] w-[30px] -rotate-[18deg]" />
+                </div>
                 <span className="text-lg font-bold tracking-tight">PublimarTools</span>
               </div>
               {!isMobile && onToggleSidebar && (
@@ -82,13 +87,16 @@ export function SidebarContent({
             </>
           ) : (
             <>
-              <Image
-                src="/imagenes/favicon-publimar-tools.png"
-                alt="PublimarTools"
-                width={36}
-                height={36}
-                className="rounded-lg"
-              />
+              <div className="relative shrink-0">
+                <Image
+                  src="/imagenes/favicon-publimar-tools.png"
+                  alt="PublimarTools"
+                  width={36}
+                  height={36}
+                  className="rounded-lg"
+                />
+                <SantaHat className="-top-[14px] -left-[10px] w-[33px] -rotate-[18deg]" />
+              </div>
               {!isMobile && onToggleSidebar && (
                 <button
                   onClick={onToggleSidebar}

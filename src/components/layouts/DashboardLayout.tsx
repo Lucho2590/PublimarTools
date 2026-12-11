@@ -8,6 +8,12 @@ import { useIsMobile } from "@/hooks/useMediaQuery";
 import { useUnviewedCount } from "@/hooks/useUnviewedCount";
 import { Sidebar, MobileHeader } from "@/components/navigation";
 import { WhatsappAttentionProvider } from "@/components/whatsapp/WhatsappAttention";
+import { ChristmasProvider } from "@/components/christmas/ChristmasContext";
+import {
+  ChristmasGarland,
+  ChristmasGreeting,
+  ChristmasToggle,
+} from "@/components/christmas/ChristmasDecorations";
 
 interface IDashboardLayoutProps {
   children: ReactNode;
@@ -70,6 +76,7 @@ export default function DashboardLayout({ children }: IDashboardLayoutProps) {
 
   return (
     <WhatsappAttentionProvider>
+    <ChristmasProvider>
     <div className="flex h-screen bg-blue-100">
       {/* Sidebar */}
       <Sidebar
@@ -92,12 +99,13 @@ export default function DashboardLayout({ children }: IDashboardLayoutProps) {
             onToggleSidebar={toggleSidebar}
           />
         ) : (
-          <header className="bg-white shadow-sm">
+          <header className="relative z-10 bg-white shadow-sm">
             <div className="px-4 py-3 flex items-center justify-between">
               <div className="flex items-center gap-4">
                 <h1 className="text-xl font-bold"> </h1>
+                <ChristmasGreeting />
               </div>
-              <div className="flex items-center">
+              <div className="flex items-center gap-2">
                 {status === "success" &&
                   signInCheckResult.signedIn &&
                   signInCheckResult.user && (
@@ -105,8 +113,10 @@ export default function DashboardLayout({ children }: IDashboardLayoutProps) {
                       {signInCheckResult.user.email}
                     </span>
                   )}
+                <ChristmasToggle />
               </div>
             </div>
+            <ChristmasGarland />
           </header>
         )}
 
@@ -116,6 +126,7 @@ export default function DashboardLayout({ children }: IDashboardLayoutProps) {
         </main>
       </div>
     </div>
+    </ChristmasProvider>
     </WhatsappAttentionProvider>
   );
 }
