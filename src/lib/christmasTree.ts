@@ -19,9 +19,19 @@ export type TPlacedOrnament = {
   id: string;
   /** Clave del catálogo (ver components/christmas/tree/ornaments.tsx). */
   type: string;
-  /** Posición en unidades del viewBox de la escena (400 × 480). */
-  x: number;
-  y: number;
+  /**
+   * Posición 3D en la escena del árbol (unidades de three.js, el eje del árbol
+   * es Y y el frente mira a +Z). Los adornos nuevos siempre la tienen.
+   */
+  px?: number;
+  py?: number;
+  pz?: number;
+  /**
+   * Posición 2D vieja (viewBox 400 × 480) de cuando el árbol era plano. Los
+   * adornos que solo tienen esto se ubican en el frente del árbol 3D.
+   */
+  x?: number;
+  y?: number;
   /** Rotación en grados (le da un toque desprolijo/natural). */
   r: number;
 };

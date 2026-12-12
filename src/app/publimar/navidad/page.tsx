@@ -15,7 +15,7 @@ import {
   subscribeChristmasTree,
 } from "@/lib/christmasTree";
 import { christmasSeasonYear, useChristmas } from "@/components/christmas/ChristmasContext";
-import { ChristmasTreeScene } from "@/components/christmas/tree/ChristmasTreeScene";
+import dynamic from "next/dynamic";
 import { SECRETS } from "@/components/christmas/secrets";
 import { ReindeerPeekSvg } from "@/components/christmas/PeekingReindeer";
 import {
@@ -25,6 +25,16 @@ import {
   ORNAMENT_CATEGORIES,
   TOrnamentCategory,
 } from "@/components/christmas/tree/ornaments";
+
+// El árbol 3D (three.js) se carga solo en esta página y solo en el navegador.
+const ChristmasTree3D = dynamic(() => import("@/components/christmas/tree/ChristmasTree3D"), {
+  ssr: false,
+  loading: () => (
+    <div className="flex aspect-[5/6] w-full items-center justify-center rounded-2xl bg-[#0b1a3f]">
+      <Loader2 className="h-8 w-8 animate-spin text-white/80" />
+    </div>
+  ),
+});
 
 /** Hitos: al llegar, Papá Noel pasa volando a festejar. */
 const MILESTONES = [10, 25, 50, 100];
@@ -133,16 +143,18 @@ export default function DecoraTuArbolitoPage() {
     [firestore, uid, season, userData?.displayName, user?.email],
   );
 
-  const handlePlace = (x: number, y: number) => {
+  const handlePlace = (p: { px: number; py: number; pz: number }) => {
     if (!tool || loading) return;
     if (ornaments.length >= MAX_ORNAMENTS) {
       toast.info(`¡El arbolito no aguanta más! (máximo ${MAX_ORNAMENTS} adornos)`);
       return;
     }
-    // Un poquito torcido queda más natural (las bolas cuelgan derechas).
-    const straight = tool.type.startsWith("ball-") || tool.type.startsWith("bulb-") || tool.zone === "floor";
-    const r = straight ? 0 : Math.round((Math.random() - 0.5) * 24);
-    const placed: TPlacedOrnament = { id: newOrnamentId(), type: tool.type, x, y, r };
+    // Los stickers del árbol van un poquito torcidos; lo del piso, girado al azar.
+    const r =
+      tool.zone === "floor"
+        ? Math.round((Math.random() - 0.5) * 90)
+        : Math.round((Math.random() - 0.5) * 24);
+    const placed: TPlacedOrnament = { id: newOrnamentId(), type: tool.type, ...p, r };
     const next = [...ornaments, placed];
     setPoppedId(placed.id);
     setSelectedId(null);
@@ -219,8 +231,8 @@ export default function DecoraTuArbolitoPage() {
         <div className="mb-5">
           <h1 className="text-2xl font-bold text-gray-900 md:text-3xl">🎄 Decorá tu arbolito</h1>
           <p className="mt-1 text-sm text-gray-500">
-            Elegí un adorno y tocá el árbol para colgarlo. Los regalos y los muñecos van abajo,
-            en la nieve. Es tu arbolito: solo vos lo ves.
+            Elegí un adorno y tocá el árbol para colgarlo (giralo para decorar también atrás).
+            Los regalos y los muñecos van abajo, en la nieve. Es tu arbolito: solo vos lo ves.
           </p>
         </div>
 
@@ -228,7 +240,7 @@ export default function DecoraTuArbolitoPage() {
           {/* Árbol */}
           <div>
             <div className="relative">
-              <ChristmasTreeScene
+              <ChristmasTree3D
                 ornaments={ornaments}
                 tool={tool}
                 selectedId={selectedId}
