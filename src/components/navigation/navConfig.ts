@@ -36,6 +36,12 @@ export interface NavItem {
   icon: LucideIcon;
   /** unviewed = tienda online; whatsapp* = pendientes de WhatsApp (en vivo). */
   badge?: "unviewed" | "whatsapp" | "whatsappAttention" | "whatsappOrders" | "botQuotes";
+  /** Cartelito de texto al lado del nombre (ej. "¡Nuevo!"). */
+  highlight?: string;
+  /** Clases extra para el ícono (ej. animación). */
+  iconClassName?: string;
+  /** Clases extra para el <li> (ej. animación de aparición). */
+  className?: string;
   subItems?: NavItem[];
 }
 

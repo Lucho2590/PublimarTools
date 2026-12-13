@@ -3,7 +3,7 @@
 import React, { useMemo } from "react";
 import Image from "next/image";
 import { Button } from "@/components/ui/button";
-import { LogOut, ChevronsLeft, ChevronsRight } from "lucide-react";
+import { LogOut, ChevronsLeft, ChevronsRight, TreePine, Gift } from "lucide-react";
 import { navConfig, NavItem as TNavItem } from "./navConfig";
 import { NavItem } from "./NavItem";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -12,6 +12,25 @@ import { useAuth } from "@/contexts/AuthContext";
 import { canAccessRoute } from "@/lib/permissions";
 import { EUserRole } from "@/types/user";
 import { ChristmasSnow, SantaHat } from "@/components/christmas/ChristmasDecorations";
+import { ChristmasLogoEasterEgg } from "@/components/christmas/ChristmasEasterEggs";
+import { useChristmas } from "@/components/christmas/ChristmasContext";
+
+/**
+ * Sección de temporada: aparece en el menú recién cuando el usuario encuentra
+ * a Papá Noel volando (easter egg). Hasta que entra, se ve como un regalo.
+ */
+function christmasNavItem(giftOpened: boolean): TNavItem {
+  return giftOpened
+    ? { name: "Decorá tu arbolito", href: "/publimar/navidad", icon: TreePine }
+    : {
+        name: "Decorá tu arbolito",
+        href: "/publimar/navidad",
+        icon: Gift,
+        iconClassName: "xmas-gift-wiggle text-amber-300",
+        highlight: "¡Nuevo!",
+        className: "xmas-nav-appear",
+      };
+}
 
 function filterNavByRole(
   items: TNavItem[],
@@ -50,9 +69,16 @@ export function SidebarContent({
 }: SidebarContentProps) {
   const isOpen = isSidebarOpen || isMobile;
   const { userRole, userData } = useAuth();
+  const { inSeason, enabled: xmasOn, treeUnlocked, giftOpened } = useChristmas();
+  const showTree = inSeason && treeUnlocked;
   const visibleNav = useMemo(
-    () => filterNavByRole(navConfig, userRole, userData?.permissions ?? []),
-    [userRole, userData?.permissions]
+    () =>
+      filterNavByRole(
+        showTree ? [...navConfig, christmasNavItem(giftOpened)] : navConfig,
+        userRole,
+        userData?.permissions ?? []
+      ),
+    [userRole, userData?.permissions, showTree, giftOpened]
   );
 
   return (
@@ -64,7 +90,7 @@ export function SidebarContent({
           {isOpen ? (
             <>
               <div className="flex items-center gap-3">
-                <div className="relative shrink-0">
+                <ChristmasLogoEasterEgg className="relative shrink-0">
                   <Image
                     src="/imagenes/favicon-publimar-tools.png"
                     alt="PublimarTools"
@@ -73,7 +99,7 @@ export function SidebarContent({
                     className="rounded-lg"
                   />
                   <SantaHat className="-top-[13px] -left-[9px] w-[30px] -rotate-[18deg]" />
-                </div>
+                </ChristmasLogoEasterEgg>
                 <span className="text-lg font-bold tracking-tight">PublimarTools</span>
               </div>
               {!isMobile && onToggleSidebar && (
@@ -87,7 +113,7 @@ export function SidebarContent({
             </>
           ) : (
             <>
-              <div className="relative shrink-0">
+              <ChristmasLogoEasterEgg className="relative shrink-0">
                 <Image
                   src="/imagenes/favicon-publimar-tools.png"
                   alt="PublimarTools"
@@ -96,7 +122,7 @@ export function SidebarContent({
                   className="rounded-lg"
                 />
                 <SantaHat className="-top-[14px] -left-[10px] w-[33px] -rotate-[18deg]" />
-              </div>
+              </ChristmasLogoEasterEgg>
               {!isMobile && onToggleSidebar && (
                 <button
                   onClick={onToggleSidebar}
@@ -138,6 +164,10 @@ export function SidebarContent({
                 />
               </React.Fragment>
             ))}
+            {/* Donde aterriza el regalo que tira Papá Noel la primera vez */}
+            {xmasOn && !treeUnlocked && (
+              <li aria-hidden data-xmas-gift-target className="mx-4 h-8" />
+            )}
           </ul>
         </nav>
 

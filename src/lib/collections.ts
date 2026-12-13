@@ -57,6 +57,8 @@ const collections = {
   WHATSAPP_TEMPLATES: "whatsappTemplates",
   WHATSAPP_TEMPLATE_SENDS: "whatsappTemplateSends",
   WHATSAPP_WEBHOOK_EVENTS: "whatsappWebhookEvents",
+  /** Arbolito navideño de cada usuario: doc id = `${uid}_${temporada}`. */
+  CHRISTMAS_TREES: "christmasTrees",
 } as const;
 
 export default collections;

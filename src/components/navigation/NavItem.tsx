@@ -82,16 +82,24 @@ export const NavItem = memo(function NavItem({
       {isActive && (
         <span className="absolute left-0 top-1/2 -translate-y-1/2 w-[3px] h-5 bg-white rounded-r-full" />
       )}
-      <Icon className={cn("h-5 w-5 shrink-0", isActive && "text-white")} />
+      <Icon className={cn("h-5 w-5 shrink-0", isActive && "text-white", item.iconClassName)} />
       {isSidebarOpen && (
         <span className="ml-3 font-semibold text-sm flex items-center truncate">
           {item.name}
+          {item.highlight && (
+            <span className="ml-2 rounded-full bg-amber-400 px-1.5 py-0.5 text-[10px] font-bold leading-none text-blue-950">
+              {item.highlight}
+            </span>
+          )}
           {showBadge && (
             <span className="ml-2 bg-red-500 text-white text-xs font-bold rounded-full h-5 min-w-[20px] px-1 flex items-center justify-center">
               {badgeCount}
             </span>
           )}
         </span>
+      )}
+      {!isSidebarOpen && item.highlight && !showBadge && (
+        <span className="absolute -top-0.5 -right-0.5 h-2.5 w-2.5 rounded-full bg-amber-400 ring-2 ring-blue-950" />
       )}
       {!isSidebarOpen && showBadge && (
         <span className="absolute -top-1 -right-1 bg-red-500 text-white text-[10px] font-bold rounded-full h-4 min-w-[16px] px-0.5 flex items-center justify-center">
@@ -113,7 +121,7 @@ export const NavItem = memo(function NavItem({
   );
 
   return (
-    <li className="px-2 py-0.5">
+    <li className={cn("px-2 py-0.5", item.className)}>
       {hasSubItems ? (
         <>
           <div className="flex items-center">
