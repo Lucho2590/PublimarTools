@@ -13,6 +13,7 @@ import {
   collection,
   query,
   where,
+  updateDoc,
 } from "firebase/firestore";
 import { softDelete, isDeleted } from "@/lib/softDelete";
 import { formatCuit } from "@/lib/cuit";
@@ -71,7 +72,13 @@ import { toast } from "sonner";
 import { SaleDetailsModal } from "../../ventas/modalVentas/saleDetailsModal";
 import { useClientAvailableCredit } from "@/hooks/useCreditNotes";
 import { Wallet } from "lucide-react";
-import { taxConditionInfo } from "@/lib/taxCondition";
+import { taxConditionInfo, getTaxConditionLabel } from "@/lib/taxCondition";
+import {
+  ArcaPadronBadge,
+  ValidarCuitButton,
+  padronSnapshot,
+} from "@/components/arca/ValidarCuitButton";
+import type { TArcaPadronResult } from "@/types/arca";
 import { ClientTagsEditor } from "@/components/client/ClientTags";
 
 export default function ClienteDetallePage({
@@ -229,6 +236,54 @@ export default function ClienteDetallePage({
     }
   };
 
+  // Validar en ARCA desde la ficha: guarda la validación y completa lo que
+  // falte (dirección, condición fiscal). Lo ya cargado no se pisa: si ARCA
+  // informa otra cosa se muestra al lado y se corrige desde Editar.
+  const handlePadronResult = async (r: TArcaPadronResult) => {
+    const filled: string[] = [];
+    const patch: Record<string, any> = {
+      arcaPadron: padronSnapshot(r),
+      updatedAt: new Date(),
+    };
+    if (r.domicilio && !typedClient.address?.trim()) {
+      patch.address = r.domicilio;
+      filled.push("dirección");
+    }
+    if (r.condicion && !typedClient.taxCondition) {
+      patch.taxCondition = r.condicion;
+      filled.push("condición fiscal");
+    }
+    try {
+      await updateDoc(clientRef, patch);
+      if (filled.length) {
+        toast.success(`Se completó ${filled.join(" y ")} con los datos de ARCA`);
+        await logEvent({
+          section:
+            typedClient.section === EClientSection.VIA_PUBLICA
+              ? EAuditSection.VIA_PUBLICA
+              : EAuditSection.BANDERAS_CLIENTES,
+          entityType: EAuditEntityType.CLIENT,
+          entityId: clientId,
+          entityLabel: typedClient.name ?? null,
+          action: EAuditAction.UPDATE,
+          description: `Validó en ARCA el cliente ${typedClient.name ?? ""} (${filled.join(", ")})`,
+        });
+      }
+    } catch (error) {
+      console.error("Error al guardar la validación de ARCA:", error);
+      toast.error("ARCA respondió, pero no se pudo guardar en el cliente");
+    }
+  };
+
+  const padron = typedClient.arcaPadron;
+  const sameText = (a?: string, b?: string) =>
+    (a || "").trim().toLowerCase() === (b || "").trim().toLowerCase();
+  const arcaHint = (text: string) => (
+    <span className="block text-xs font-normal text-amber-700 mt-0.5">
+      {text}
+    </span>
+  );
+
   const infoItem = (
     icon: React.ComponentType<{ className?: string }>,
     label: string,
@@ -243,7 +298,7 @@ export default function ClienteDetallePage({
         </div>
         <div className="min-w-0 flex-1">
           <p className="text-xs text-muted-foreground">{label}</p>
-          <p className="text-sm font-medium break-words">{value}</p>
+          <div className="text-sm font-medium break-words">{value}</div>
         </div>
       </div>
     );
@@ -348,15 +403,32 @@ export default function ClienteDetallePage({
 
         <TabsContent value="info" className="space-y-4">
           <Card className="border-0 shadow-sm">
-            <CardHeader className="pb-3">
+            <CardHeader className="pb-3 flex flex-row items-center justify-between gap-3 space-y-0">
               <CardTitle className="text-base font-semibold">
                 Información general
               </CardTitle>
+              {typedClient.cuit && (
+                <ValidarCuitButton
+                  cuit={typedClient.cuit}
+                  onResult={handlePadronResult}
+                />
+              )}
             </CardHeader>
             <CardContent className="pt-0">
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 {isCompany &&
-                  infoItem(FileText, "Razón Social", typedClient.businessName)}
+                  infoItem(
+                    FileText,
+                    "Razón Social",
+                    typedClient.businessName && (
+                      <>
+                        {typedClient.businessName}
+                        {padron?.razonSocial &&
+                          !sameText(padron.razonSocial, typedClient.businessName) &&
+                          arcaHint(`En ARCA: ${padron.razonSocial}`)}
+                      </>
+                    )
+                  )}
                 {isCompany &&
                   infoItem(
                     FileText,
@@ -366,16 +438,36 @@ export default function ClienteDetallePage({
                 {infoItem(
                   FileText,
                   isCompany ? "CUIT" : "CUIT / CUIL",
-                  formatCuit(typedClient.cuit) || undefined
+                  typedClient.cuit && (
+                    <>
+                      {formatCuit(typedClient.cuit)}
+                      <ArcaPadronBadge
+                        snapshot={padron}
+                        className="flex font-normal mt-0.5"
+                      />
+                    </>
+                  )
                 )}
                 {infoItem(
                   FileText,
                   "Condición fiscal",
-                  tax ? `${tax.label} · ${tax.invoice}` : undefined
+                  tax && (
+                    <>
+                      {tax.label} · {tax.invoice}
+                      {padron?.condicion &&
+                        padron.condicion !== typedClient.taxCondition &&
+                        arcaHint(
+                          `En ARCA: ${getTaxConditionLabel(padron.condicion)}`
+                        )}
+                    </>
+                  )
                 )}
                 {infoItem(Mail, "Email", typedClient.email)}
                 {infoItem(Phone, "Teléfono", typedClient.phone)}
                 {infoItem(MapPin, "Dirección", typedClient.address)}
+                {padron?.domicilio &&
+                  !sameText(padron.domicilio, typedClient.address) &&
+                  infoItem(MapPin, "Domicilio fiscal (ARCA)", padron.domicilio)}
                 {infoItem(FileText, "Referencia", typedClient.reference)}
                 {typedClient.notes && (
                   <div className="md:col-span-2">
