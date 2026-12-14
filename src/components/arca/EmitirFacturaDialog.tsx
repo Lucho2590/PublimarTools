@@ -342,7 +342,7 @@ export function EmitirFacturaDialog({ open, onOpenChange, source, doc, client, o
       });
       setEmitted(invoice);
       onEmitted?.(invoice);
-      toast.success(`${invoice.letra === "A" ? "Factura A" : "Factura B"} ${invoice.numeroFormateado} autorizada`);
+      toast.success(`Factura ${invoice.letra} ${invoice.numeroFormateado} autorizada`);
     } catch (e) {
       const msg = e instanceof Error ? e.message : "No se pudo emitir la factura";
       setError(msg);
@@ -383,7 +383,7 @@ export function EmitirFacturaDialog({ open, onOpenChange, source, doc, client, o
               <CheckCircle2 className="h-6 w-6 text-emerald-600 shrink-0" />
               <div className="text-sm space-y-1">
                 <p className="font-semibold text-emerald-900">
-                  {emitted.letra === "A" ? "Factura A" : "Factura B"} {emitted.numeroFormateado} autorizada
+                  Factura {emitted.letra} {emitted.numeroFormateado} autorizada
                 </p>
                 <p className="text-emerald-800">
                   {emitted.receptor.razonSocial} · {formatearPrecio(emitted.impTotal)}

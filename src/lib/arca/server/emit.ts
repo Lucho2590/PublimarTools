@@ -1,21 +1,24 @@
-// Emisión de Factura A/B y Nota de Crédito A/B contra WSFEv1.
+// Emisión de Factura A/B/M y Nota de Crédito A/B/M contra WSFEv1.
 //
 // Flujo (el mismo para facturas y NCs):
-//   1. Se valida monto y receptor contra el documento (no facturar de más,
-//      no facturar dos veces el mismo pago).
-//   2. Se crea `arcaInvoices/{requestId}` en "pending". El requestId lo genera
-//      el diálogo al abrirse: un doble clic o un reintento devuelve el mismo
-//      comprobante en vez de emitir otro.
-//   3. Con un lock por ambiente + punto de venta + tipo: último número
-//      autorizado + 1 → FECAESolicitar. Si ARCA no responde, se consulta el
-//      número (FECompConsultar) antes de dar el comprobante por fallido.
-//   4. Si sale autorizado, se agrega a `facturas[]` de la orden y de la venta
-//      vinculada, y se marcan los pagos incluidos.
+//   1. RESERVA DE LA OPERACIÓN. En una transacción sobre el documento (orden,
+//      venta o factura a anular) se valida monto y receptor contando también
+//      los comprobantes sin terminar, y se crea `arcaInvoices/{requestId}` en
+//      "pending". Dos disparos simultáneos (doble clic, dos pestañas, un
+//      reintento) no pueden facturar dos veces lo mismo. El requestId lo genera
+//      el diálogo al abrirse: reintentar con el mismo id retoma el comprobante.
+//   2. AUTORIZACIÓN (`processEmission`, reanudable). Con el lock de numeración
+//      (ambiente + punto de venta + tipo) se corre `attemptAuthorize`: reserva
+//      el número en el registro antes de enviar y, en cada reintento, primero
+//      consulta ese número en ARCA. Los errores transitorios se reintentan
+//      acá mismo; los que quedan los retoma `reconcile` (barrido o a mano).
+//   3. APLICACIÓN (`applyAuthorized`, idempotente). El comprobante autorizado
+//      se agrega a `facturas[]` de la orden y de la venta vinculada, y se
+//      marcan los pagos incluidos (o se actualiza la factura, si es una NC).
 
-import { randomUUID } from "crypto";
-import { FieldValue, type DocumentReference, type Firestore } from "firebase-admin/firestore";
 // IVoucher choca con otro tipo homónimo en el barrel del SDK: se importa directo.
 import type { IVoucher } from "@arcasdk/core/lib/domain/types/voucher.types";
+import type { DocumentReference, DocumentSnapshot, Firestore } from "firebase-admin/firestore";
 import { getFirestoreAdmin } from "@/lib/apiAuth";
 import collections from "@/lib/collections";
 import { cleanCuit, isValidCuitChecksum } from "@/lib/cuit";
@@ -25,9 +28,7 @@ import type {
   TArcaAlcance,
   TArcaInvoice,
   TArcaItem,
-  TArcaKind,
   TArcaLetra,
-  TArcaMessage,
   TArcaReceptor,
   TArcaReceptorOrigen,
   TArcaSource,
@@ -44,7 +45,7 @@ import {
   summarizeLines,
 } from "../amounts";
 import {
-  CONCEPTO_PRODUCTOS,
+  CBTE_TIPO,
   CONDICION_FISCAL,
   DOC_TIPO,
   IVA_21,
@@ -53,8 +54,11 @@ import {
   formatNumeroComprobante,
   leyendasFor,
 } from "../constants";
-import { ARCA_CONFIG_COLLECTION, ARCA_INVOICES_COLLECTION } from "./config";
-import { describeArcaError, getArcaClient, type TArcaClient } from "./client";
+import { attemptAuthorize, type TAttemptResult, type TBillingPort } from "./authorize";
+import { ARCA_INVOICES_COLLECTION, setFacturaM, type TEmisionContext } from "./config";
+import { getArcaClient } from "./client";
+import { ARCA_CODE, describeArcaError, hasCode } from "./errors";
+import { withLock } from "./lock";
 
 export class ArcaEmitError extends Error {
   constructor(message: string, readonly status: number = 400) {
@@ -62,8 +66,10 @@ export class ArcaEmitError extends Error {
   }
 }
 
-const asArray = <T>(v: T | T[] | null | undefined): T[] => (v == null ? [] : Array.isArray(v) ? v : [v]);
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** Saca los `undefined` (Firestore no los acepta). */
+const clean = <T>(v: T): T => JSON.parse(JSON.stringify(v));
 
 /** Fecha de hoy en Argentina (el servidor puede correr en UTC). */
 function todayAR(): string {
@@ -75,8 +81,36 @@ function todayAR(): string {
   }).format(new Date());
 }
 
-const yyyymmddToIso = (s?: string) =>
-  s && /^\d{8}$/.test(s) ? `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}` : s || undefined;
+/** Lo que necesita la emisión: el contexto del emisor y el servicio de facturación de ARCA. */
+export type TEmitClient = {
+  ctx: TEmisionContext;
+  billing: TBillingPort;
+};
+
+export type TEmitDeps = { db?: Firestore; client?: TEmitClient };
+
+async function defaultClient(): Promise<TEmitClient> {
+  const { arca, ctx } = await getArcaClient().catch((e) => {
+    throw new ArcaEmitError(e instanceof Error ? e.message : String(e), 412);
+  });
+  return { ctx, billing: arca.electronicBillingService as unknown as TBillingPort };
+}
+
+// --------------------------------------------------------------------------
+// Comprobantes sin terminar
+// --------------------------------------------------------------------------
+
+/** Una emisión "pending" más vieja que esto se da por muerta (la función dura 60 s como mucho). */
+const RUNNING_WINDOW_MS = 90_000;
+
+/** Sin CAE y sin rechazo definitivo: todavía puede terminar autorizado. */
+const isOpen = (inv: Pick<TArcaInvoice, "status">) => inv.status === "pending" || inv.status === "error";
+
+/** Hay un proceso emitiéndolo en este momento. */
+const isRunning = (inv: Pick<TArcaInvoice, "status" | "updatedAt">) =>
+  inv.status === "pending" && Date.now() - Date.parse(inv.updatedAt) < RUNNING_WINDOW_MS;
+
+const money = (n: number) => n.toLocaleString("es-AR");
 
 function assertRequestId(id: unknown): string {
   if (typeof id !== "string" || !/^[A-Za-z0-9_-]{8,64}$/.test(id)) {
@@ -98,9 +132,13 @@ type TLinkedDocs = {
   sale: TSourceDoc | null;
 };
 
+type TDocGetter = (ref: DocumentReference) => Promise<DocumentSnapshot>;
+
+/** `get`: lectura directa o dentro de una transacción (`tx.get`). */
 async function loadLinkedDocs(
   db: Firestore,
   ids: { orderId?: string | null; saleId?: string | null },
+  get: TDocGetter = (ref) => ref.get(),
 ): Promise<TLinkedDocs> {
   let orderId = ids.orderId || null;
   let saleId = ids.saleId || null;
@@ -108,18 +146,18 @@ async function loadLinkedDocs(
   let sale: TSourceDoc | null = null;
 
   if (orderId) {
-    const snap = await db.collection(collections.ORDERS).doc(orderId).get();
+    const snap = await get(db.collection(collections.ORDERS).doc(orderId));
     if (snap.exists) {
       order = { id: snap.id, ...snap.data() };
       saleId = saleId || order.saleId || null;
     }
   }
   if (saleId) {
-    const snap = await db.collection(collections.SALES).doc(saleId).get();
+    const snap = await get(db.collection(collections.SALES).doc(saleId));
     if (snap.exists) {
       sale = { id: snap.id, ...snap.data() };
       if (!order && sale.orderId) {
-        const o = await db.collection(collections.ORDERS).doc(sale.orderId).get();
+        const o = await get(db.collection(collections.ORDERS).doc(sale.orderId));
         if (o.exists) order = { id: o.id, ...o.data() };
       }
     }
@@ -201,142 +239,17 @@ function normalizeReceptor(input: TReceptorInput, monto: number, umbralCF: numbe
 }
 
 // --------------------------------------------------------------------------
-// Lock de numeración
-// --------------------------------------------------------------------------
-
-async function withNumberingLock<T>(db: Firestore, key: string, fn: () => Promise<T>): Promise<T> {
-  const ref = db.collection(ARCA_CONFIG_COLLECTION).doc(`lock_${key}`);
-  const owner = randomUUID();
-  const deadline = Date.now() + 20_000;
-  for (;;) {
-    const acquired = await db.runTransaction(async (tx) => {
-      const snap = await tx.get(ref);
-      const until = snap.exists ? Number(snap.data()?.lockedUntil) || 0 : 0;
-      if (until > Date.now()) return false;
-      // Vence solo por si la función muere a mitad de camino.
-      tx.set(ref, { lockedUntil: Date.now() + 60_000, owner });
-      return true;
-    });
-    if (acquired) break;
-    if (Date.now() > deadline) {
-      throw new ArcaEmitError("Hay otro comprobante emitiéndose en este momento. Reintentá en unos segundos.", 409);
-    }
-    await sleep(700);
-  }
-  try {
-    return await fn();
-  } finally {
-    await db
-      .runTransaction(async (tx) => {
-        const snap = await tx.get(ref);
-        if (snap.exists && snap.data()?.owner === owner) tx.delete(ref);
-      })
-      .catch(() => undefined);
-  }
-}
-
-// --------------------------------------------------------------------------
-// Llamada a ARCA
-// --------------------------------------------------------------------------
-
-type TAuthorizeInput = {
-  cbteTipo: number;
-  receptor: TArcaReceptor;
-  impNeto: number;
-  impIVA: number;
-  impTotal: number;
-  fecha: string;
-  cbtesAsoc?: IVoucher["CbtesAsoc"];
-};
-
-type TAuthorizeResult =
-  | { ok: true; numero: number; cae: string; caeVto?: string; observaciones: TArcaMessage[] }
-  | { ok: false; numero?: number; errores: TArcaMessage[]; observaciones: TArcaMessage[]; transient?: boolean };
-
-const toMessages = (list: unknown): TArcaMessage[] =>
-  asArray(list as { Code?: number; Msg?: string } | { Code?: number; Msg?: string }[])
-    .filter(Boolean)
-    .map((m) => ({ code: m.Code != null ? Number(m.Code) : undefined, msg: String(m.Msg || "") }));
-
-async function authorize(client: TArcaClient, input: TAuthorizeInput): Promise<TAuthorizeResult> {
-  const { arca, ctx } = client;
-  const service = arca.electronicBillingService;
-  const last = await service.getLastVoucher(ctx.puntoVenta, input.cbteTipo);
-  const lastErrors = asArray(last.errors?.err);
-  if (lastErrors.length) {
-    return {
-      ok: false,
-      errores: lastErrors.map((e: any) => ({ code: Number(e.code), msg: String(e.msg) })),
-      observaciones: [],
-    };
-  }
-  const numero = (Number(last.cbteNro) || 0) + 1;
-
-  const voucher: IVoucher = {
-    CantReg: 1,
-    PtoVta: ctx.puntoVenta,
-    CbteTipo: input.cbteTipo,
-    Concepto: CONCEPTO_PRODUCTOS,
-    DocTipo: input.receptor.docTipo,
-    DocNro: Number(input.receptor.docNro),
-    CbteDesde: numero,
-    CbteHasta: numero,
-    CbteFch: input.fecha.replace(/-/g, ""),
-    ImpTotal: input.impTotal,
-    ImpTotConc: 0,
-    ImpNeto: input.impNeto,
-    ImpOpEx: 0,
-    ImpIVA: input.impIVA,
-    ImpTrib: 0,
-    MonId: "PES",
-    MonCotiz: 1,
-    CondicionIVAReceptorId: input.receptor.condicionIvaReceptorId,
-    Iva: [{ Id: IVA_21.id, BaseImp: input.impNeto, Importe: input.impIVA }],
-    ...(input.cbtesAsoc?.length ? { CbtesAsoc: input.cbtesAsoc } : {}),
-  };
-
-  try {
-    const result = await service.createVoucher(voucher);
-    const resp = result.response || {};
-    const det = asArray(resp.FeDetResp?.FECAEDetResponse)[0];
-    const observaciones = toMessages(det?.Observaciones?.Obs);
-    const errores = toMessages(resp.Errors?.Err);
-    if (det?.Resultado === "A" && result.cae) {
-      return { ok: true, numero, cae: result.cae, caeVto: yyyymmddToIso(result.caeFchVto), observaciones };
-    }
-    return {
-      ok: false,
-      numero,
-      errores: errores.length ? errores : [{ msg: "ARCA rechazó el comprobante" }],
-      observaciones,
-    };
-  } catch (error) {
-    // Sin respuesta: puede haberse autorizado igual. Se consulta antes de fallar.
-    try {
-      const info = await service.getVoucherInfo(numero, ctx.puntoVenta, input.cbteTipo);
-      if (
-        info?.codAutorizacion &&
-        Math.abs(Number(info.impTotal) - input.impTotal) < 0.01 &&
-        String(info.docNro) === String(Number(input.receptor.docNro))
-      ) {
-        return {
-          ok: true,
-          numero,
-          cae: String(info.codAutorizacion),
-          caeVto: yyyymmddToIso(info.fchVto),
-          observaciones: [],
-        };
-      }
-    } catch {
-      // seguimos con el error original
-    }
-    return { ok: false, numero, errores: [{ msg: describeArcaError(error) }], observaciones: [], transient: true };
-  }
-}
-
-// --------------------------------------------------------------------------
 // Persistencia
 // --------------------------------------------------------------------------
+
+const invoiceRef = (db: Firestore, id: string) => db.collection(ARCA_INVOICES_COLLECTION).doc(id);
+
+const toInvoice = (snap: DocumentSnapshot): TArcaInvoice | null =>
+  snap.exists ? ({ id: snap.id, ...snap.data() } as TArcaInvoice) : null;
+
+async function loadInvoice(ref: DocumentReference): Promise<TArcaInvoice | null> {
+  return toInvoice(await ref.get());
+}
 
 function facturaEntry(inv: TArcaInvoice): TFactura {
   return {
@@ -397,77 +310,271 @@ function markPayments(
   return updates;
 }
 
-async function existingInvoice(ref: DocumentReference): Promise<TArcaInvoice | null> {
-  const snap = await ref.get();
-  return snap.exists ? ({ id: snap.id, ...snap.data() } as TArcaInvoice) : null;
+/**
+ * Refleja un comprobante autorizado en la orden/venta (y en la factura, si es
+ * una NC). Idempotente: se puede volver a correr si la función murió entre que
+ * ARCA autorizó y esto terminó.
+ */
+async function applyAuthorized(db: Firestore, id: string): Promise<void> {
+  const ref = invoiceRef(db, id);
+  await db.runTransaction(async (tx) => {
+    const inv = toInvoice(await tx.get(ref));
+    if (!inv || inv.status !== "authorized" || inv.aplicado) return;
+
+    const facturaRef = inv.kind === "nc" && inv.facturaAsociadaId ? invoiceRef(db, inv.facturaAsociadaId) : null;
+    const factura = facturaRef ? toInvoice(await tx.get(facturaRef)) : null;
+    const orderSnap = inv.orderId ? await tx.get(db.collection(collections.ORDERS).doc(inv.orderId)) : null;
+    const saleSnap = inv.saleId ? await tx.get(db.collection(collections.SALES).doc(inv.saleId)) : null;
+    const order = orderSnap?.exists ? ({ id: orderSnap.id, ...orderSnap.data() } as TSourceDoc) : null;
+    const sale = saleSnap?.exists ? ({ id: saleSnap.id, ...saleSnap.data() } as TSourceDoc) : null;
+    const entry = facturaEntry(inv);
+
+    let anulada = false;
+    if (facturaRef && factura) {
+      const ncIds = Array.isArray(factura.ncIds) ? factura.ncIds : [];
+      const yaContada = ncIds.includes(inv.id);
+      const ncTotal = yaContada ? Number(factura.ncTotal) || 0 : round2((Number(factura.ncTotal) || 0) + inv.impTotal);
+      anulada = ncTotal >= factura.impTotal - 0.009;
+      tx.update(facturaRef, {
+        ncIds: yaContada ? ncIds : [...ncIds, inv.id],
+        ncTotal,
+        anulada,
+        ncEnCursoId: factura.ncEnCursoId === inv.id ? null : factura.ncEnCursoId ?? null,
+        updatedAt: new Date().toISOString(),
+      });
+    }
+    if (order && orderSnap) {
+      tx.update(orderSnap.ref, {
+        ...invoicedFields(order, entry),
+        ...(inv.kind === "factura" && inv.pagoKeys?.length ? markPayments(order, inv.id, { keys: inv.pagoKeys }) : {}),
+        // NC que anula del todo la factura: sus pagos vuelven a quedar disponibles para facturar.
+        ...(factura && anulada ? markPayments(order, null, { releaseInvoiceId: factura.id }) : {}),
+      });
+    }
+    if (sale && saleSnap) tx.update(saleSnap.ref, invoicedFields(sale, entry));
+    tx.update(ref, { aplicado: true, updatedAt: new Date().toISOString() });
+  });
 }
 
-type TEmitCommon = {
-  db: Firestore;
-  client: TArcaClient;
-  ref: DocumentReference;
-  base: Omit<TArcaInvoice, "status" | "createdAt" | "updatedAt">;
-  cbtesAsoc?: IVoucher["CbtesAsoc"];
-  onAuthorized: (inv: TArcaInvoice) => Promise<void>;
-};
+// --------------------------------------------------------------------------
+// Autorización (reanudable)
+// --------------------------------------------------------------------------
 
-async function runEmission({ db, client, ref, base, cbtesAsoc, onAuthorized }: TEmitCommon): Promise<TArcaInvoice> {
-  const now = new Date().toISOString();
-  const pending: TArcaInvoice = { ...base, status: "pending", createdAt: now, updatedAt: now };
-  try {
-    await ref.create(JSON.parse(JSON.stringify(pending)));
-  } catch (error: any) {
-    // ALREADY_EXISTS: mismo requestId → devolver lo que ya se emitió.
-    if (error?.code === 6) {
-      const prev = await existingInvoice(ref);
-      if (prev && prev.status !== "error") return prev;
-      if (prev) await ref.set({ ...JSON.parse(JSON.stringify(pending)) });
-    } else {
-      throw error;
-    }
-  }
+export type TEmissionMode =
+  /** Emitir: resuelve la reserva pendiente y, si no hay nada autorizado, envía a ARCA. */
+  | "send"
+  /** Solo resolver: adopta el CAE si ARCA ya lo autorizó; si no, lo descarta sin enviar nada. */
+  | "resolve";
 
-  const lockKey = `${base.environment}_${base.puntoVenta}_${base.cbteTipo}`;
-  const result = await withNumberingLock(db, lockKey, () =>
-    authorize(client, {
-      cbteTipo: base.cbteTipo,
-      receptor: base.receptor,
-      impNeto: base.impNeto,
-      impIVA: base.impIVA,
-      impTotal: base.impTotal,
-      fecha: base.fecha,
-      cbtesAsoc,
-    }),
+/** Esperas entre reintentos dentro del mismo request (el resto lo retoma `reconcile`). */
+const RETRY_WAITS_MS = [2_000, 5_000];
+const RETRY_BUDGET_MS = 30_000;
+
+async function cbtesAsocFor(db: Firestore, nc: TArcaInvoice): Promise<IVoucher["CbtesAsoc"]> {
+  const factura = nc.facturaAsociadaId ? await loadInvoice(invoiceRef(db, nc.facturaAsociadaId)) : null;
+  if (!factura?.numero) throw new ArcaEmitError("No se encontró la factura asociada a la nota de crédito", 404);
+  return [
+    {
+      Tipo: factura.cbteTipo,
+      PtoVta: factura.puntoVenta,
+      Nro: Number(factura.numero),
+      Cuit: nc.emisor.cuit,
+      CbteFch: factura.fecha.replace(/-/g, ""),
+    },
+  ];
+}
+
+/** Un intento contra ARCA con el lock de numeración tomado; deja el resultado en el registro. */
+async function attemptUnderLock(
+  db: Firestore,
+  client: TEmitClient,
+  seen: TArcaInvoice,
+  mode: TEmissionMode,
+): Promise<TAttemptResult | null> {
+  const ref = invoiceRef(db, seen.id);
+  const lockKey = `${seen.environment}_${seen.puntoVenta}_${seen.cbteTipo}`;
+  return withLock(
+    db,
+    lockKey,
+    async () => {
+      // Otro proceso pudo haberlo terminado (o cambiado de tipo) mientras esperábamos el lock.
+      const inv = await loadInvoice(ref);
+      if (!inv || !isOpen(inv) || inv.cbteTipo !== seen.cbteTipo) return null;
+
+      await ref.update({ status: "pending", updatedAt: new Date().toISOString() });
+      let intentos = Number(inv.intentos) || 0;
+      let result: TAttemptResult;
+      try {
+        result = await attemptAuthorize(
+          {
+            puntoVenta: inv.puntoVenta,
+            cbteTipo: inv.cbteTipo,
+            receptor: inv.receptor,
+            impNeto: inv.impNeto,
+            impIVA: inv.impIVA,
+            impTotal: inv.impTotal,
+            cbtesAsoc: inv.kind === "nc" ? await cbtesAsocFor(db, inv) : undefined,
+            reservado: inv.numeroReservado ? { numero: Number(inv.numeroReservado), fecha: inv.fecha } : null,
+          },
+          {
+            billing: client.billing,
+            today: todayAR,
+            reserve: async (numero, fecha) => {
+              intentos += 1;
+              await ref.update({ numeroReservado: numero, fecha, intentos, updatedAt: new Date().toISOString() });
+            },
+          },
+          { send: mode === "send" },
+        );
+      } catch (error) {
+        result = {
+          status: "error",
+          errores: [{ msg: describeArcaError(error) }],
+          observaciones: [],
+          reintentable: !(error instanceof ArcaEmitError),
+        };
+      }
+
+      const updatedAt = new Date().toISOString();
+      switch (result.status) {
+        case "authorized":
+          await ref.update(
+            clean({
+              status: "authorized",
+              numero: result.numero,
+              numeroFormateado: formatNumeroComprobante(inv.puntoVenta, result.numero),
+              fecha: result.fecha,
+              cae: result.cae,
+              caeVto: result.caeVto ?? null,
+              observaciones: result.observaciones,
+              errores: [],
+              numeroReservado: null,
+              reintentable: null,
+              updatedAt,
+            }),
+          );
+          break;
+        case "rejected":
+          await ref.update(
+            clean({
+              status: "rejected",
+              errores: result.errores,
+              observaciones: result.observaciones,
+              numeroReservado: null,
+              reintentable: null,
+              updatedAt,
+            }),
+          );
+          break;
+        case "void":
+          await ref.update({
+            status: "rejected",
+            errores: [{ msg: "Se descartó: ARCA no llegó a autorizarlo" }],
+            observaciones: [],
+            numeroReservado: null,
+            reintentable: null,
+            updatedAt,
+          });
+          break;
+        case "error":
+          // La reserva (si hay) se conserva: el próximo intento la resuelve antes de pedir otro número.
+          await ref.update(
+            clean({
+              status: "error",
+              errores: result.errores,
+              observaciones: result.observaciones,
+              reintentable: result.reintentable,
+              updatedAt,
+            }),
+          );
+          break;
+      }
+      return result;
+    },
+    { busyMessage: "Hay otro comprobante emitiéndose en este momento. Reintentá en unos segundos." },
   );
+}
 
-  const updatedAt = new Date().toISOString();
-  if (result.ok) {
-    const authorized: TArcaInvoice = {
-      ...pending,
-      status: "authorized",
-      numero: result.numero,
-      numeroFormateado: formatNumeroComprobante(base.puntoVenta, result.numero),
-      cae: result.cae,
-      caeVto: result.caeVto,
-      observaciones: result.observaciones,
-      errores: [],
-      updatedAt,
-    };
-    await ref.set(JSON.parse(JSON.stringify(authorized)));
-    await onAuthorized(authorized);
-    return authorized;
+/**
+ * Lleva un comprobante hasta un estado final. Se puede llamar las veces que
+ * haga falta sobre el mismo registro: primer envío, reintento con el mismo
+ * requestId, barrido de comprobantes sin terminar.
+ */
+export async function processEmission(
+  db: Firestore,
+  client: TEmitClient,
+  id: string,
+  mode: TEmissionMode = "send",
+): Promise<TArcaInvoice> {
+  const ref = invoiceRef(db, id);
+  const started = Date.now();
+  let retries = 0;
+
+  for (let vuelta = 0; vuelta < 8; vuelta++) {
+    const inv = await loadInvoice(ref);
+    if (!inv) throw new ArcaEmitError("Comprobante no encontrado", 404);
+    if (inv.status === "authorized") {
+      if (!inv.aplicado) await applyAuthorized(db, id);
+      return (await loadInvoice(ref)) || inv;
+    }
+    if (inv.status === "rejected") return inv;
+    if (inv.environment !== client.ctx.environment) {
+      throw new ArcaEmitError(
+        `Este comprobante quedó sin terminar en ${inv.environment === "produccion" ? "producción" : "homologación"}: volvé a ese ambiente para resolverlo`,
+        409,
+      );
+    }
+
+    const result = await attemptUnderLock(db, client, inv, mode);
+    if (!result) continue; // lo terminó otro proceso: se relee
+    if (result.status === "authorized") continue; // se aplica en la próxima vuelta
+
+    if (result.status === "rejected") {
+      // ARCA no habilitó al emisor para clase A: se emite Factura M y se recuerda.
+      const noHabilitado =
+        hasCode(result.errores, ARCA_CODE.NO_HABILITADO) || hasCode(result.observaciones, ARCA_CODE.NO_HABILITADO);
+      if (mode === "send" && inv.kind === "factura" && inv.cbteTipo === CBTE_TIPO.FACTURA_A && noHabilitado) {
+        await ref.update({
+          status: "pending",
+          letra: "M",
+          cbteTipo: CBTE_TIPO.FACTURA_M,
+          leyendas: leyendasFor(inv.receptor.condicion, "M"),
+          errores: [],
+          observaciones: [],
+          updatedAt: new Date().toISOString(),
+        });
+        await setFacturaM(true, inv.createdBy).catch(() => undefined);
+        continue;
+      }
+      return (await loadInvoice(ref)) || inv;
+    }
+
+    if (
+      result.status === "error" &&
+      mode === "send" &&
+      result.reintentable &&
+      retries < RETRY_WAITS_MS.length &&
+      Date.now() - started < RETRY_BUDGET_MS
+    ) {
+      await sleep(RETRY_WAITS_MS[retries++]);
+      continue;
+    }
+    return (await loadInvoice(ref)) || inv;
   }
+  return (await loadInvoice(ref))!;
+}
 
-  const failed: TArcaInvoice = {
-    ...pending,
-    status: result.transient ? "error" : "rejected",
-    ...(result.numero ? { numero: result.numero } : {}),
-    observaciones: result.observaciones,
-    errores: result.errores,
-    updatedAt,
-  };
-  await ref.set(JSON.parse(JSON.stringify(failed)));
-  return failed;
+/**
+ * Antes de reservar una operación nueva sobre el mismo documento: resuelve los
+ * comprobantes que quedaron sin terminar (adopta el CAE si ARCA ya los
+ * autorizó; si no, los descarta). Los que no se puedan resolver ahora (ARCA
+ * caído) siguen contando como facturados dentro de la transacción.
+ */
+async function resolveOpen(db: Firestore, client: TEmitClient, invoices: TArcaInvoice[]): Promise<void> {
+  for (const inv of invoices) {
+    if (!isOpen(inv) || isRunning(inv)) continue;
+    await processEmission(db, client, inv.id, "resolve").catch(() => undefined);
+  }
 }
 
 function rejectionMessage(inv: TArcaInvoice): string {
@@ -484,7 +591,7 @@ export function assertAuthorized(inv: TArcaInvoice): TArcaInvoice {
 }
 
 // --------------------------------------------------------------------------
-// Factura A/B
+// Factura A/B/M
 // --------------------------------------------------------------------------
 
 export type TEmitFacturaInput = {
@@ -498,21 +605,28 @@ export type TEmitFacturaInput = {
   descripcion?: string;
 };
 
-export async function emitFactura(input: TEmitFacturaInput, uid: string): Promise<TArcaInvoice> {
-  const db = getFirestoreAdmin();
-  const requestId = assertRequestId(input.requestId);
-  const ref = db.collection(ARCA_INVOICES_COLLECTION).doc(requestId);
-  const prev = await existingInvoice(ref);
-  if (prev && prev.status !== "error") return prev;
+type TInvoiceBase = Omit<TArcaInvoice, "status" | "createdAt" | "updatedAt">;
 
-  if (input.source !== "order" && input.source !== "sale") throw new ArcaEmitError("Origen inválido");
-  const linked = await loadLinkedDocs(db, input.source === "order" ? { orderId: input.sourceId } : { saleId: input.sourceId });
+/** Valida el pedido contra el documento y arma el comprobante. Sin efectos: se corre dentro de la transacción. */
+function planFactura(
+  input: TEmitFacturaInput,
+  linked: TLinkedDocs,
+  abiertas: TArcaInvoice[],
+  ctx: TEmisionContext,
+  uid: string,
+): TInvoiceBase {
   const source = input.source === "order" ? linked.order : linked.sale;
   if (!source || source.deleted) throw new ArcaEmitError("No se encontró el documento a facturar", 404);
 
   const total = documentTotal(input.source, source);
   const facturas: TFactura[] = Array.isArray(source.facturas) ? source.facturas : [];
-  const pending = Math.max(0, round2(total - invoicedNet(facturas)));
+  const enCurso = round2(abiertas.reduce((sum, inv) => sum + (Number(inv.impTotal) || 0), 0));
+  const pending = Math.max(0, round2(total - invoicedNet(facturas) - enCurso));
+  const avisoEnCurso = !enCurso
+    ? ""
+    : abiertas.every(isRunning)
+    ? ` Hay otro comprobante por ${money(enCurso)} emitiéndose para este documento: reintentá en unos segundos.`
+    : ` Hay un comprobante sin terminar por ${money(enCurso)} (ARCA no confirmó si lo autorizó): reintentá en unos minutos o resolvelo en Administración → Facturación ARCA.`;
   const label = input.source === "order" ? "Orden" : "Venta";
   const docNumber = source.number ? String(source.number) : source.id;
   const lines: any[] = Array.isArray(source.items) ? source.items : [];
@@ -525,6 +639,7 @@ export async function emitFactura(input: TEmitFacturaInput, uid: string): Promis
 
   switch (input.alcance) {
     case "total":
+      if (enCurso) throw new ArcaEmitError(`No se puede facturar el total.${avisoEnCurso}`, 409);
       if (invoicedNet(facturas) > 0.009) {
         throw new ArcaEmitError("El documento ya tiene facturas: facturá el saldo pendiente o un monto libre");
       }
@@ -543,6 +658,10 @@ export async function emitFactura(input: TEmitFacturaInput, uid: string): Promis
       const selected = keys.map((k) => payments.find((p) => p.key === k));
       if (selected.some((p) => !p)) throw new ArcaEmitError("Uno de los pagos ya no existe: recargá la orden", 409);
       if (selected.some((p) => p!.arcaInvoiceId)) throw new ArcaEmitError("Uno de los pagos ya está facturado", 409);
+      const tomados = new Set(abiertas.flatMap((inv) => inv.pagoKeys || []));
+      if (keys.some((k) => tomados.has(k))) {
+        throw new ArcaEmitError("Uno de los pagos ya tiene una factura emitiéndose. Reintentá en unos segundos.", 409);
+      }
       monto = round2(selected.reduce((s, p) => s + p!.amount, 0));
       items = buildSingleItem(descripcion || defaultDesc, monto);
       pagoKeys = keys;
@@ -556,32 +675,37 @@ export async function emitFactura(input: TEmitFacturaInput, uid: string): Promis
       throw new ArcaEmitError("Alcance inválido");
   }
 
-  if (monto <= 0) throw new ArcaEmitError("El monto a facturar tiene que ser mayor a cero");
+  if (monto <= 0) {
+    throw new ArcaEmitError(
+      enCurso ? `No queda nada por facturar.${avisoEnCurso}` : "El monto a facturar tiene que ser mayor a cero",
+      enCurso ? 409 : 400,
+    );
+  }
   if (monto > pending + 0.009) {
     throw new ArcaEmitError(
-      `El monto (${monto.toLocaleString("es-AR")}) supera lo pendiente de facturar (${pending.toLocaleString("es-AR")})`,
+      `El monto (${money(monto)}) supera lo pendiente de facturar (${money(pending)}).${avisoEnCurso}`,
+      enCurso ? 409 : 400,
     );
   }
 
-  const client = await getArcaClient().catch((e) => {
-    throw new ArcaEmitError(e instanceof Error ? e.message : String(e), 412);
-  });
-  if (!client.ctx.puntoVenta) throw new ArcaEmitError("Falta configurar el punto de venta en Administración → ARCA", 412);
-
-  const receptor = normalizeReceptor(input.receptor, monto, client.ctx.umbralConsumidorFinal);
-  const letra: TArcaLetra = CONDICION_FISCAL[receptor.condicion].letra;
-  const kind: TArcaKind = "factura";
+  const receptor = normalizeReceptor(input.receptor, monto, ctx.umbralConsumidorFinal);
+  if (receptor.docTipo === DOC_TIPO.CUIT && receptor.docNro === cleanCuit(ctx.cuit)) {
+    // ARCA lo rechaza con el error 10069.
+    throw new ArcaEmitError("El receptor no puede tener el mismo CUIT que el emisor");
+  }
+  const claseA = CONDICION_FISCAL[receptor.condicion].letra === "A";
+  const letra: TArcaLetra = claseA ? (ctx.facturaM ? "M" : "A") : "B";
   const { neto, iva } = splitIva(monto);
 
-  const base: TEmitCommon["base"] = {
-    id: requestId,
-    environment: client.ctx.environment,
-    kind,
+  return {
+    id: input.requestId,
+    environment: ctx.environment,
+    kind: "factura",
     letra,
-    cbteTipo: cbteTipoFor(letra, kind),
-    puntoVenta: client.ctx.puntoVenta,
+    cbteTipo: cbteTipoFor(letra, "factura"),
+    puntoVenta: ctx.puntoVenta,
     fecha: todayAR(),
-    emisor: client.ctx.emisor,
+    emisor: ctx.emisor,
     receptor,
     alcance: input.alcance,
     ...(pagoKeys ? { pagoKeys } : {}),
@@ -590,44 +714,68 @@ export async function emitFactura(input: TEmitFacturaInput, uid: string): Promis
     impIVA: iva,
     impTotal: monto,
     iva: [{ id: IVA_21.id, baseImp: neto, importe: iva }],
-    leyendas: leyendasFor(receptor.condicion),
+    leyendas: leyendasFor(receptor.condicion, letra),
     orderId: linked.order?.id ?? null,
     saleId: linked.sale?.id ?? null,
     clientId: clientIdOf(source),
     documentNumber: docNumber,
     ncIds: [],
     ncTotal: 0,
+    intentos: 0,
+    numeroReservado: null,
+    aplicado: false,
     createdBy: uid,
   };
+}
 
-  return runEmission({
-    db,
-    client,
-    ref,
-    base,
-    onAuthorized: async (inv) => {
-      const entry = facturaEntry(inv);
-      await db.runTransaction(async (tx) => {
-        const orderSnap = linked.orderRef ? await tx.get(linked.orderRef) : null;
-        const saleSnap = linked.saleRef ? await tx.get(linked.saleRef) : null;
-        if (orderSnap?.exists) {
-          const order = { id: orderSnap.id, ...orderSnap.data() } as TSourceDoc;
-          tx.update(orderSnap.ref, {
-            ...invoicedFields(order, entry),
-            ...(inv.pagoKeys?.length ? markPayments(order, inv.id, { keys: inv.pagoKeys }) : {}),
-          });
-        }
-        if (saleSnap?.exists) {
-          const sale = { id: saleSnap.id, ...saleSnap.data() } as TSourceDoc;
-          tx.update(saleSnap.ref, invoicedFields(sale, entry));
-        }
-      });
-    },
-  });
+export async function emitFactura(input: TEmitFacturaInput, uid: string, deps: TEmitDeps = {}): Promise<TArcaInvoice> {
+  const db = deps.db ?? getFirestoreAdmin();
+  const requestId = assertRequestId(input.requestId);
+  const ref = invoiceRef(db, requestId);
+
+  const prev = await loadInvoice(ref);
+  if (prev?.status === "rejected" || (prev?.status === "authorized" && prev.aplicado)) return prev;
+
+  const client = deps.client ?? (await defaultClient());
+  if (!client.ctx.puntoVenta) throw new ArcaEmitError("Falta configurar el punto de venta en Administración → ARCA", 412);
+
+  if (!prev) {
+    if (input.source !== "order" && input.source !== "sale") throw new ArcaEmitError("Origen inválido");
+    const sourceId = String(input.sourceId || "");
+    if (!sourceId) throw new ArcaEmitError("No se encontró el documento a facturar", 404);
+    const sourceRef = db.collection(input.source === "order" ? collections.ORDERS : collections.SALES).doc(sourceId);
+    const abiertasQuery = db
+      .collection(ARCA_INVOICES_COLLECTION)
+      .where(input.source === "order" ? "orderId" : "saleId", "==", sourceId);
+    const toAbiertas = (docs: DocumentSnapshot[]) =>
+      docs
+        .map((d) => toInvoice(d)!)
+        .filter((inv) => inv.kind === "factura" && inv.id !== requestId && isOpen(inv));
+
+    await resolveOpen(db, client, toAbiertas((await abiertasQuery.get()).docs));
+
+    await db.runTransaction(async (tx) => {
+      if ((await tx.get(ref)).exists) return; // mismo requestId en paralelo: lo retoma processEmission
+      const linked = await loadLinkedDocs(
+        db,
+        input.source === "order" ? { orderId: sourceId } : { saleId: sourceId },
+        (r) => tx.get(r),
+      );
+      const abiertas = toAbiertas((await tx.get(abiertasQuery)).docs);
+      const base = planFactura({ ...input, requestId }, linked, abiertas, client.ctx, uid);
+      const now = new Date().toISOString();
+      tx.create(ref, clean({ ...base, status: "pending", createdAt: now, updatedAt: now }));
+      // Escribir el documento serializa los intentos simultáneos sobre la misma orden/venta:
+      // el segundo relee y ya encuentra este comprobante en curso.
+      tx.update(sourceRef, { arcaIntentoAt: now });
+    });
+  }
+
+  return processEmission(db, client, requestId, "send");
 }
 
 // --------------------------------------------------------------------------
-// Nota de crédito A/B
+// Nota de crédito A/B/M
 // --------------------------------------------------------------------------
 
 export type TEmitNotaCreditoInput = {
@@ -637,111 +785,172 @@ export type TEmitNotaCreditoInput = {
   motivo?: string;
 };
 
-export async function emitNotaCredito(input: TEmitNotaCreditoInput, uid: string): Promise<TArcaInvoice> {
-  const db = getFirestoreAdmin();
+export async function emitNotaCredito(
+  input: TEmitNotaCreditoInput,
+  uid: string,
+  deps: TEmitDeps = {},
+): Promise<TArcaInvoice> {
+  const db = deps.db ?? getFirestoreAdmin();
   const requestId = assertRequestId(input.requestId);
-  const ref = db.collection(ARCA_INVOICES_COLLECTION).doc(requestId);
-  const prev = await existingInvoice(ref);
-  if (prev && prev.status !== "error") return prev;
+  const ref = invoiceRef(db, requestId);
 
-  const facturaRef = db.collection(ARCA_INVOICES_COLLECTION).doc(String(input.facturaId || ""));
-  const factura = await existingInvoice(facturaRef);
-  if (!factura || factura.kind !== "factura" || factura.status !== "authorized") {
-    throw new ArcaEmitError("No se encontró la factura autorizada a anular", 404);
-  }
-  if (factura.anulada) throw new ArcaEmitError("La factura ya está anulada por notas de crédito");
+  const prev = await loadInvoice(ref);
+  if (prev?.status === "rejected" || (prev?.status === "authorized" && prev.aplicado)) return prev;
 
-  const restante = round2(factura.impTotal - (Number(factura.ncTotal) || 0));
-  const monto = input.monto != null && Number(input.monto) > 0 ? round2(Number(input.monto)) : restante;
-  if (monto <= 0) throw new ArcaEmitError("El monto de la nota de crédito tiene que ser mayor a cero");
-  if (monto > restante + 0.009) {
-    throw new ArcaEmitError(`El monto supera lo que queda de la factura (${restante.toLocaleString("es-AR")})`);
-  }
-  const total = Math.abs(monto - restante) < 0.01 && !(Number(factura.ncTotal) > 0);
+  const client = deps.client ?? (await defaultClient());
 
-  const client = await getArcaClient().catch((e) => {
-    throw new ArcaEmitError(e instanceof Error ? e.message : String(e), 412);
-  });
-  if (client.ctx.environment !== factura.environment) {
-    throw new ArcaEmitError("La factura se emitió en otro ambiente de ARCA (homologación/producción)");
-  }
+  if (!prev) {
+    const facturaRef = invoiceRef(db, String(input.facturaId || "-"));
 
-  const facturaLabel = `${cbteTipoLabel(factura.cbteTipo)} ${factura.numeroFormateado}`;
-  const motivo = String(input.motivo || "").trim();
-  const items = total
-    ? factura.items
-    : buildSingleItem(motivo || `Ajuste s/ ${facturaLabel}`, monto);
-  const { neto, iva } = total ? { neto: factura.impNeto, iva: factura.impIVA } : splitIva(monto);
-  const linked = await loadLinkedDocs(db, { orderId: factura.orderId, saleId: factura.saleId });
+    // Una NC anterior sobre esta factura que quedó sin terminar: se resuelve antes de emitir otra.
+    const enCursoId = (await loadInvoice(facturaRef))?.ncEnCursoId;
+    if (enCursoId && enCursoId !== requestId) {
+      const otra = await loadInvoice(invoiceRef(db, enCursoId));
+      if (otra) await resolveOpen(db, client, [otra]);
+    }
 
-  const base: TEmitCommon["base"] = {
-    id: requestId,
-    environment: factura.environment,
-    kind: "nc",
-    letra: factura.letra,
-    cbteTipo: cbteTipoFor(factura.letra, "nc"),
-    puntoVenta: client.ctx.puntoVenta,
-    fecha: todayAR(),
-    emisor: client.ctx.emisor,
-    receptor: factura.receptor,
-    alcance: total ? "total" : "libre",
-    items,
-    impNeto: neto,
-    impIVA: iva,
-    impTotal: monto,
-    iva: [{ id: IVA_21.id, baseImp: neto, importe: iva }],
-    leyendas: factura.leyendas || [],
-    orderId: linked.order?.id ?? factura.orderId ?? null,
-    saleId: linked.sale?.id ?? factura.saleId ?? null,
-    clientId: factura.clientId ?? null,
-    documentNumber: factura.documentNumber ?? null,
-    facturaAsociadaId: factura.id,
-    facturaAsociadaNumero: factura.numeroFormateado ?? null,
-    facturaAsociadaCbteTipo: factura.cbteTipo,
-    createdBy: uid,
-  };
-
-  return runEmission({
-    db,
-    client,
-    ref,
-    base,
-    cbtesAsoc: [
-      {
-        Tipo: factura.cbteTipo,
-        PtoVta: factura.puntoVenta,
-        Nro: Number(factura.numero),
-        Cuit: client.ctx.cuit,
-        CbteFch: factura.fecha.replace(/-/g, ""),
-      },
-    ],
-    onAuthorized: async (nc) => {
-      const entry = facturaEntry(nc);
-      await db.runTransaction(async (tx) => {
-        const fSnap = await tx.get(facturaRef);
-        const orderSnap = linked.orderRef ? await tx.get(linked.orderRef) : null;
-        const saleSnap = linked.saleRef ? await tx.get(linked.saleRef) : null;
-        const ncTotal = round2((Number(fSnap.data()?.ncTotal) || 0) + nc.impTotal);
-        const anulada = ncTotal >= factura.impTotal - 0.009;
-        tx.update(facturaRef, {
-          ncIds: FieldValue.arrayUnion(nc.id),
-          ncTotal,
-          anulada,
-          updatedAt: new Date().toISOString(),
-        });
-        if (orderSnap?.exists) {
-          const order = { id: orderSnap.id, ...orderSnap.data() } as TSourceDoc;
-          tx.update(orderSnap.ref, {
-            ...invoicedFields(order, entry),
-            // Anulada del todo: sus pagos vuelven a quedar disponibles para facturar.
-            ...(anulada ? markPayments(order, null, { releaseInvoiceId: factura.id }) : {}),
-          });
+    await db.runTransaction(async (tx) => {
+      if ((await tx.get(ref)).exists) return;
+      const factura = toInvoice(await tx.get(facturaRef));
+      if (!factura || factura.kind !== "factura" || factura.status !== "authorized") {
+        throw new ArcaEmitError("No se encontró la factura autorizada a anular", 404);
+      }
+      if (factura.anulada) throw new ArcaEmitError("La factura ya está anulada por notas de crédito");
+      if (client.ctx.environment !== factura.environment) {
+        throw new ArcaEmitError("La factura se emitió en otro ambiente de ARCA (homologación/producción)");
+      }
+      // Una nota de crédito en curso bloquea emitir otra sobre la misma factura.
+      if (factura.ncEnCursoId && factura.ncEnCursoId !== requestId) {
+        const otra = toInvoice(await tx.get(invoiceRef(db, factura.ncEnCursoId)));
+        if (otra && isOpen(otra)) {
+          throw new ArcaEmitError(
+            isRunning(otra)
+              ? "Ya se está emitiendo una nota de crédito sobre esta factura. Reintentá en unos segundos."
+              : "Hay una nota de crédito sin terminar sobre esta factura (ARCA no confirmó si la autorizó): reintentá en unos minutos o resolvela en Administración → Facturación ARCA.",
+            409,
+          );
         }
-        if (saleSnap?.exists) {
-          const sale = { id: saleSnap.id, ...saleSnap.data() } as TSourceDoc;
-          tx.update(saleSnap.ref, invoicedFields(sale, entry));
-        }
+      }
+
+      const restante = round2(factura.impTotal - (Number(factura.ncTotal) || 0));
+      const monto = input.monto != null && Number(input.monto) > 0 ? round2(Number(input.monto)) : restante;
+      if (monto <= 0) throw new ArcaEmitError("El monto de la nota de crédito tiene que ser mayor a cero");
+      if (monto > restante + 0.009) {
+        throw new ArcaEmitError(`El monto supera lo que queda de la factura (${money(restante)})`);
+      }
+      const total = Math.abs(monto - restante) < 0.01 && !(Number(factura.ncTotal) > 0);
+
+      const facturaLabel = `${cbteTipoLabel(factura.cbteTipo)} ${factura.numeroFormateado}`;
+      const motivo = String(input.motivo || "").trim();
+      const items = total ? factura.items : buildSingleItem(motivo || `Ajuste s/ ${facturaLabel}`, monto);
+      const { neto, iva } = total ? { neto: factura.impNeto, iva: factura.impIVA } : splitIva(monto);
+
+      const base: TInvoiceBase = {
+        id: requestId,
+        environment: factura.environment,
+        kind: "nc",
+        letra: factura.letra,
+        cbteTipo: cbteTipoFor(factura.letra, "nc"),
+        // Mismo punto de venta que la factura.
+        puntoVenta: factura.puntoVenta,
+        fecha: todayAR(),
+        emisor: client.ctx.emisor,
+        receptor: factura.receptor,
+        alcance: total ? "total" : "libre",
+        items,
+        impNeto: neto,
+        impIVA: iva,
+        impTotal: monto,
+        iva: [{ id: IVA_21.id, baseImp: neto, importe: iva }],
+        leyendas: factura.leyendas || [],
+        orderId: factura.orderId ?? null,
+        saleId: factura.saleId ?? null,
+        clientId: factura.clientId ?? null,
+        documentNumber: factura.documentNumber ?? null,
+        facturaAsociadaId: factura.id,
+        facturaAsociadaNumero: factura.numeroFormateado ?? null,
+        facturaAsociadaCbteTipo: factura.cbteTipo,
+        intentos: 0,
+        numeroReservado: null,
+        aplicado: false,
+        createdBy: uid,
+      };
+      const now = new Date().toISOString();
+      tx.create(ref, clean({ ...base, status: "pending", createdAt: now, updatedAt: now }));
+      tx.update(facturaRef, { ncEnCursoId: requestId, updatedAt: now });
+    });
+  }
+
+  return processEmission(db, client, requestId, "send");
+}
+
+// --------------------------------------------------------------------------
+// Comprobantes sin terminar: listado y barrido
+// --------------------------------------------------------------------------
+
+export async function listUnfinished(db: Firestore = getFirestoreAdmin()): Promise<TArcaInvoice[]> {
+  const snap = await db.collection(ARCA_INVOICES_COLLECTION).where("status", "in", ["pending", "error"]).get();
+  return snap.docs
+    .map((d) => toInvoice(d)!)
+    .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)));
+}
+
+export type TReconcileResult = {
+  id: string;
+  status: TArcaInvoice["status"];
+  numero?: string;
+  message?: string;
+};
+
+/**
+ * Retoma los comprobantes que fallaron por una caída de ARCA (o los descarta,
+ * con `mode: "resolve"`). Sin `id` barre todos: es lo que corre el barrido
+ * periódico. Los que se están emitiendo en este momento se saltean.
+ */
+export async function reconcile(
+  { id, mode = "send" }: { id?: string; mode?: TEmissionMode } = {},
+  deps: TEmitDeps = {},
+): Promise<TReconcileResult[]> {
+  const db = deps.db ?? getFirestoreAdmin();
+  const one = id ? await loadInvoice(invoiceRef(db, assertRequestId(id))) : null;
+  if (id && !one) throw new ArcaEmitError("Comprobante no encontrado", 404);
+  const targets = one ? [one] : await listUnfinished(db);
+  if (!targets.length) return [];
+
+  const client = deps.client ?? (await defaultClient());
+  const started = Date.now();
+  const results: TReconcileResult[] = [];
+  for (const inv of targets) {
+    if (!isOpen(inv)) continue;
+    const skip = (message: string) => results.push({ id: inv.id, status: inv.status, message });
+    if (isRunning(inv)) {
+      skip("Se está emitiendo en este momento");
+      continue;
+    }
+    if (inv.environment !== client.ctx.environment) {
+      skip("Quedó sin terminar en otro ambiente");
+      continue;
+    }
+    // En el barrido no se insiste con los que reintentar no arregla (p. ej. certificado vencido).
+    if (!id && mode === "send" && inv.status === "error" && inv.reintentable === false) {
+      skip(rejectionMessage(inv));
+      continue;
+    }
+    if (Date.now() - started > 40_000) {
+      skip("Queda para la próxima pasada");
+      continue;
+    }
+    try {
+      const done = await processEmission(db, client, inv.id, mode);
+      results.push({
+        id: done.id,
+        status: done.status,
+        numero: done.numeroFormateado,
+        message: done.status === "authorized" ? undefined : rejectionMessage(done),
       });
-    },
-  });
+    } catch (error) {
+      results.push({ id: inv.id, status: inv.status, message: error instanceof Error ? error.message : String(error) });
+    }
+  }
+  return results;
 }

@@ -5,11 +5,20 @@ import { EClientTaxCondition } from "./client";
 
 export type TArcaEnvironment = "homologacion" | "produccion";
 
-export type TArcaLetra = "A" | "B";
+/** M reemplaza a la A cuando ARCA no habilitó al emisor para clase A (RG 1575). */
+export type TArcaLetra = "A" | "B" | "M";
 
-/** factura = Factura A/B · nc = Nota de Crédito A/B */
+/** factura = Factura A/B/M · nc = Nota de Crédito A/B/M */
 export type TArcaKind = "factura" | "nc";
 
+/**
+ * - pending: emitiéndose (o la función murió a mitad de camino).
+ * - authorized: con CAE.
+ * - rejected: ARCA lo rechazó de forma definitiva; el número no se usó.
+ * - error: falló sin respuesta clara (caída de ARCA, timeout). Se reintenta
+ *   sobre el mismo registro; si tiene `numeroReservado`, primero se consulta
+ *   ese número en ARCA para no emitir dos veces.
+ */
 export type TArcaInvoiceStatus = "pending" | "authorized" | "rejected" | "error";
 
 /**
@@ -72,10 +81,22 @@ export type TArcaInvoice = {
   status: TArcaInvoiceStatus;
   kind: TArcaKind;
   letra: TArcaLetra;
-  /** 1 FA · 3 NCA · 6 FB · 8 NCB */
+  /** 1 FA · 3 NCA · 6 FB · 8 NCB · 51 FM · 53 NCM */
   cbteTipo: number;
   puntoVenta: number;
   numero?: number;
+  /**
+   * Número pedido a ARCA y todavía sin confirmar. Se guarda ANTES de enviar:
+   * si la respuesta se pierde, el reintento consulta este número en vez de
+   * pedir otro (que emitiría un segundo comprobante por lo mismo).
+   */
+  numeroReservado?: number | null;
+  /** Cantidad de envíos a ARCA hechos para este comprobante. */
+  intentos?: number;
+  /** Solo status "error": false cuando reintentar no lo arregla (p. ej. certificado vencido). */
+  reintentable?: boolean;
+  /** true cuando ya se reflejó en la orden/venta (o en la factura, si es una NC). */
+  aplicado?: boolean;
   /** "0003-00000012" */
   numeroFormateado?: string;
   /** YYYY-MM-DD */
@@ -110,6 +131,8 @@ export type TArcaInvoice = {
   ncTotal?: number;
   /** true cuando las NCs cubren el total de la factura. */
   anulada?: boolean;
+  /** Solo facturas: NC que se está emitiendo ahora (bloquea emitir otra a la vez). */
+  ncEnCursoId?: string | null;
   createdBy: string;
   createdAt: string;
   updatedAt: string;
@@ -174,6 +197,8 @@ export type TArcaPublicConfig = {
   /** Monto a partir del cual una Factura B a consumidor final exige DNI. */
   umbralConsumidorFinal: number;
   certs: Record<TArcaEnvironment, TArcaCertInfo>;
+  /** true: ARCA no habilitó al emisor para clase A y las facturas A salen como M. */
+  facturaM: boolean;
   encryptionConfigured: boolean;
   updatedAt?: string;
 };

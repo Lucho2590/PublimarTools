@@ -37,6 +37,7 @@ import { cleanCuit, formatCuit, isValidCuitChecksum } from "@/lib/cuit";
 import { cn } from "@/lib/utils";
 import type { TArcaEnvironment, TArcaPublicConfig } from "@/types/arca";
 import { ArcaGuideDialog, type TGuideTab } from "./ArcaGuideDialog";
+import { ArcaPendientesCard } from "./ArcaPendientesCard";
 
 const ENV_SHORT: Record<TArcaEnvironment, string> = { homologacion: "Pruebas", produccion: "Producción" };
 
@@ -71,6 +72,9 @@ function downloadText(filename: string, text: string) {
 
 const certExpired = (iso?: string) => (iso ? new Date(iso).getTime() < Date.now() : false);
 const fmtDate = (iso?: string) => (iso ? new Date(iso).toLocaleDateString("es-AR") : "");
+/** Días que le quedan al certificado (negativo si ya venció). */
+const certDaysLeft = (iso?: string) => (iso ? Math.floor((new Date(iso).getTime() - Date.now()) / 86_400_000) : null);
+const CERT_WARN_DAYS = 30;
 const scrollTo = (id: string) => document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" });
 
 export default function ArcaConfigPage() {
@@ -120,6 +124,7 @@ export default function ArcaConfigPage() {
   const activeCert = config.certs[env];
   const emisorOk = isValidCuitChecksum(config.cuit) && !!config.razonSocial && !!config.domicilioComercial;
   const certOk = activeCert.hasCert && !certExpired(activeCert.certExpiresAt);
+  const certDays = certDaysLeft(activeCert.certExpiresAt);
   const pvOk = config.puntoVenta > 0;
   const connOk =
     !!status && status.environment === env && status.wsfeServer.ok && status.wsfeAuth.ok && status.padron.ok;
@@ -213,6 +218,57 @@ export default function ArcaConfigPage() {
           </div>
         </div>
       )}
+
+      {activeCert.hasCert && certDays !== null && certDays >= 0 && certDays <= CERT_WARN_DAYS && (
+        <div className="flex gap-3 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+          <AlertTriangle className="h-5 w-5 shrink-0" />
+          <div>
+            <p className="font-semibold">
+              El certificado de {ENV_SHORT[env].toLowerCase()} vence {certDays === 0 ? "hoy" : `en ${certDays} día${certDays === 1 ? "" : "s"}`} (
+              {fmtDate(activeCert.certExpiresAt)})
+            </p>
+            <p>
+              Cuando venza no se va a poder facturar. Generá un pedido nuevo en{" "}
+              <button type="button" className="font-medium underline" onClick={() => scrollTo("certificado")}>
+                Certificado digital
+              </button>{" "}
+              y repetí el trámite en ARCA antes de esa fecha.
+            </p>
+          </div>
+        </div>
+      )}
+
+      {config.facturaM && (
+        <div className="flex gap-3 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+          <AlertTriangle className="h-5 w-5 shrink-0" />
+          <div className="space-y-1.5">
+            <p className="font-semibold">Se está emitiendo Factura M en lugar de Factura A</p>
+            <p>
+              ARCA rechazó una Factura A porque el CUIT no está habilitado para clase A (error 10000), así que las
+              facturas a responsables inscriptos y monotributistas salen como M. Cuando ARCA lo habilite, volvé a A.
+            </p>
+            <Button
+              size="sm"
+              variant="outline"
+              className="bg-white"
+              disabled={saving}
+              onClick={async () => {
+                try {
+                  const { config: c } = await postArcaConfig(user, { action: "setFacturaM", facturaM: false });
+                  load(c, !dirty);
+                  toast.success("La próxima factura se intenta como A");
+                } catch (e) {
+                  toast.error(e instanceof Error ? e.message : "No se pudo guardar");
+                }
+              }}
+            >
+              Volver a emitir Factura A
+            </Button>
+          </div>
+        </div>
+      )}
+
+      <ArcaPendientesCard />
 
       {/* Resumen de avance */}
       <Card className="border-0 shadow-sm overflow-hidden">
@@ -760,7 +816,9 @@ function CertificatePanel({
                   </dl>
                   {!info.hasCert && (
                     <p className="mt-2 text-xs text-muted-foreground">
-                      {where} solo acepta el pedido si este CUIT es el de quien entra a ARCA. Si entrás con otro, tocá{" "}
+                      {environment === "produccion"
+                        ? "ARCA identifica al dueño del certificado por este CUIT: tiene que ser el del contribuyente con el que estás operando al subir el pedido (lo normal: la empresa). Si no coincide, tocá "
+                        : `${where} solo acepta el pedido si este CUIT es el de quien entra a ARCA. Si entrás con otro, tocá `}
                       &quot;Generar uno nuevo&quot; y cargá ese CUIT.
                     </p>
                   )}
@@ -781,11 +839,13 @@ function CertificatePanel({
             <div className="space-y-3">
               <div className="grid gap-3 sm:grid-cols-2">
                 <Field
-                  label="CUIT de quien entra a ARCA"
+                  label={environment === "produccion" ? "CUIT del certificado" : "CUIT de quien entra a ARCA"}
                   hint={
                     titularCuit && !titularOk
                       ? "CUIT inválido (revisá el dígito verificador)"
-                      : "El certificado sale a nombre de la persona con clave fiscal (en una SRL, el socio gerente), no de la empresa."
+                      : environment === "produccion"
+                      ? "El de la empresa: en producción el certificado se pide entrando con tu clave fiscal y actuando en representación de la empresa."
+                      : "En pruebas (WSASS) el certificado sale a nombre de la persona con clave fiscal (en una SRL, el socio gerente), no de la empresa."
                   }
                   error={!!titularCuit && !titularOk}
                 >
@@ -932,6 +992,7 @@ function ArcaTodo({
   const emisor = cleanCuit(emisorCuit);
   const empresa = emisorRazonSocial || "la empresa";
   const otraPersona = titular.length === 11 && titular !== emisor;
+  const alias = info.csrAlias || "banderas-app";
   const v = (t: string) => <b className="font-semibold text-slate-900">{t}</b>;
   const items: React.ReactNode[] =
     environment === "homologacion"
@@ -957,25 +1018,35 @@ function ArcaTodo({
           </>,
           <>Pegá o subí el certificado en el paso C.</>,
         ]
-      : [
+      : otraPersona
+      ? [
           <>
             Entrá a ARCA con la clave fiscal del CUIT {v(formatCuit(titular) || "del pedido")} →{" "}
             {v("Administración de Certificados Digitales")}.
           </>,
           <>
-            {v("Agregar alias")} → {v(info.csrAlias || "banderas-app")} → subí el <code>.csr</code> → descargá el{" "}
-            <code>.crt</code>.
+            {v("Agregar alias")} → {v(alias)} → subí el <code>.csr</code> → descargá el <code>.crt</code>.
           </>,
           <>
-            {v("Administrador de Relaciones")}
-            {otraPersona ? (
-              <>
-                {" "}
-                representando a {v(empresa)} ({formatCuit(emisor)})
-              </>
-            ) : null}{" "}
-            → Nueva relación → {v("Facturación Electrónica")} y {v("Consulta a Padrón Constancia de Inscripción")}, con
-            el certificado {v(info.csrAlias || "banderas-app")} como representante.
+            {v("Administrador de Relaciones")} representando a {v(empresa)} ({formatCuit(emisor)}) → Nueva relación →{" "}
+            {v("Facturación Electrónica")} y {v("Consulta a Padrón Constancia de Inscripción")}, con el certificado{" "}
+            {v(alias)} como representante.
+          </>,
+          <>Subí el <code>.crt</code> en el paso C.</>,
+        ]
+      : [
+          <>
+            Entrá a ARCA con tu clave fiscal y elegí actuar en representación de {v(empresa)} ({formatCuit(emisor)}).
+            Todo lo que sigue se hace como la empresa.
+          </>,
+          <>
+            {v("Administración de Certificados Digitales")} (si no aparece, adherilo en el Administrador de Relaciones)
+            → {v("Agregar alias")} → {v(alias)} → subí el <code>.csr</code> → descargá el <code>.crt</code>.
+          </>,
+          <>
+            {v("Administrador de Relaciones")} → Nueva relación → Representado: {v(empresa)} → ARCA → WebServices →{" "}
+            {v("Facturación Electrónica")} → Representante: Buscar → el computador fiscal {v(alias)} → Confirmar.
+            Repetí con {v("Consulta a Padrón Constancia de Inscripción")}. Tarda unos minutos en impactar.
           </>,
           <>Subí el <code>.crt</code> en el paso C.</>,
         ];
@@ -992,10 +1063,10 @@ function ArcaTodo({
           </li>
         ))}
       </ol>
-      {!otraPersona && titular === emisor && (
+      {environment === "homologacion" && !otraPersona && titular === emisor && (
         <p className="text-xs text-amber-700">
           El pedido está a nombre de la empresa. Si en ARCA entrás con tu CUIT personal (por ejemplo, el socio gerente),
-          generá un pedido nuevo con ese CUIT o ARCA lo va a rechazar.
+          generá un pedido nuevo con ese CUIT o WSASS lo va a rechazar.
         </p>
       )}
     </div>

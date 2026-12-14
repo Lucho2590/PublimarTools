@@ -1,4 +1,4 @@
-// PDF de un comprobante ARCA autorizado (Factura / NC, A o B), con el QR
+// PDF de un comprobante ARCA autorizado (Factura / NC, A, B o M), con el QR
 // obligatorio (RG 4892) y las leyendas de RG 5003 / RG 5614 que correspondan.
 // Se genera en el navegador; jsPDF y qrcode se cargan bajo demanda.
 
@@ -7,6 +7,7 @@ import {
   CONDICION_FISCAL,
   LEYENDA_TRANSPARENCIA,
   cbteTipoLabel,
+  discriminaIva,
   docTipoLabel,
 } from "./constants";
 import { formatCuit } from "@/lib/cuit";
@@ -62,7 +63,8 @@ export async function buildArcaInvoicePdf(inv: TArcaInvoice) {
   const H = pdf.internal.pageSize.getHeight();
   const M = 10;
   const mid = W / 2;
-  const letraA = inv.letra === "A";
+  // Las clases A y M discriminan el IVA.
+  const letraA = discriminaIva(inv.letra);
   const titulo = inv.kind === "nc" ? "NOTA DE CRÉDITO" : "FACTURA";
 
   if (inv.environment !== "produccion") {
