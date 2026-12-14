@@ -56,9 +56,14 @@ export async function GET(request: NextRequest) {
     });
 
     const padron = await check(async () => {
+      // Si el login o la autorización fallan, la consulta tira un error; sin datos devuelve null.
       const r = await arca.registerInscriptionProofService.getTaxpayerDetails(Number(ctx.cuit));
-      if (!r) throw new Error("El padrón no devolvió datos del CUIT emisor");
-      return "Autenticado (consulta del CUIT emisor OK)";
+      if (r) return "Autenticado (consulta del CUIT emisor OK)";
+      // El padrón de pruebas tiene datos de ejemplo: la mayoría de los CUIT reales no figuran.
+      if (ctx.environment === "homologacion") {
+        return "Autenticado. El padrón de pruebas no tiene datos del CUIT emisor (es normal: los CUIT reales se validan en producción)";
+      }
+      throw new Error("El padrón no devolvió datos del CUIT emisor");
     });
 
     return NextResponse.json({ environment: ctx.environment, wsfeServer, wsfeAuth, padron, ultimos });
