@@ -177,7 +177,7 @@ const PRODUCCION: TStep[] = [
           fiscal) con el alias que creaste → Confirmar. Tarda unos minutos en impactar.
         </p>
         <p>
-          Repetí con {b("Consulta a Padrón Constancia de Inscripción")} para que funcione la validación de CUIT.
+          Repetí con {b("Consulta de constancia de inscripción")} para que funcione la validación de CUIT.
         </p>
       </>
     ),
