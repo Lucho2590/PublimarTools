@@ -27,6 +27,7 @@ import {
 import { CuitInput } from "@/components/cuit-input";
 import { ArcaPadronBadge, ValidarCuitButton, padronSnapshot } from "./ValidarCuitButton";
 import { ArcaApiError, consultarPadron, emitirFactura, newRequestId } from "@/lib/arca/api";
+import { ArcaObservaciones } from "./ArcaObservaciones";
 import {
   buildSingleItem,
   buildTotalItems,
@@ -396,6 +397,7 @@ export function EmitirFacturaDialog({ open, onOpenChange, source, doc, client, o
                 )}
               </div>
             </div>
+            <ArcaObservaciones invoice={emitted} />
             <DialogFooter>
               <Button variant="outline" onClick={() => onOpenChange(false)}>
                 Cerrar
