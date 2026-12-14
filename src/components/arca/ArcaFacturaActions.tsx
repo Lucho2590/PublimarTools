@@ -17,6 +17,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { MoneyInput } from "@/components/ui/money-input";
 import { ArcaApiError, emitirNotaCredito, getComprobante, newRequestId } from "@/lib/arca/api";
+import { ArcaObservaciones } from "./ArcaObservaciones";
 import { downloadArcaInvoicePdf } from "@/lib/arca/pdf";
 import { cbteTipoLabel } from "@/lib/arca/constants";
 import { round2 } from "@/lib/arca/amounts";
@@ -180,6 +181,7 @@ function NotaCreditoDialog({
               Nota de Crédito {emitted.letra} {emitted.numeroFormateado} por {formatearPrecio(emitted.impTotal)}
               {" "}· CAE {emitted.cae}
             </p>
+            <ArcaObservaciones invoice={emitted} />
             <DialogFooter>
               <Button variant="outline" onClick={() => onOpenChange(false)}>
                 Cerrar
