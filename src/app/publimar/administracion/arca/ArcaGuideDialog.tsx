@@ -111,7 +111,7 @@ const HOMOLOGACION: TStep[] = [
     where: "ARCA → WSASS → Nuevo Certificado",
     body: (
       <p>
-        Poné un nombre (por ejemplo <code>banderas-app</code>), abrí el <code>.csr</code> con un editor de texto,
+        Poné un nombre solo con letras y números (por ejemplo <code>banderasapp</code>), abrí el <code>.csr</code> con un editor de texto,
         pegá todo su contenido (incluidas las líneas BEGIN/END) y tocá {b("Crear DN y obtener certificado")}. ARCA
         muestra el certificado en pantalla: copialo completo.
       </p>

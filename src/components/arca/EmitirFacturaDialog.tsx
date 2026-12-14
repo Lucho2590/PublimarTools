@@ -448,7 +448,7 @@ export function EmitirFacturaDialog({ open, onOpenChange, source, doc, client, o
                       <SelectContent>
                         <SelectItem value={String(DOC_TIPO.CUIT)}>CUIT</SelectItem>
                         <SelectItem value={String(DOC_TIPO.DNI)}>DNI</SelectItem>
-                        <SelectItem value={String(DOC_TIPO.CONSUMIDOR_FINAL)}>Sin doc.</SelectItem>
+                        <SelectItem value={String(DOC_TIPO.CONSUMIDOR_FINAL)}>Sin identificar</SelectItem>
                       </SelectContent>
                     </Select>
                     {form.docTipo === DOC_TIPO.CUIT ? (
@@ -490,7 +490,15 @@ export function EmitirFacturaDialog({ open, onOpenChange, source, doc, client, o
                   <Select
                     value={form.condicion ?? "none"}
                     onValueChange={(v) =>
-                      setForm((p) => ({ ...p, condicion: v === "none" ? undefined : (v as EClientTaxCondition) }))
+                      setForm((p) => {
+                        const condicion = v === "none" ? undefined : (v as EClientTaxCondition);
+                        // Consumidor final sin CUIT cargado: lo normal es facturar sin identificar al comprador.
+                        const sinIdentificar =
+                          condicion === EClientTaxCondition.CONSUMIDOR_FINAL &&
+                          p.docTipo === DOC_TIPO.CUIT &&
+                          !p.docNro;
+                        return { ...p, condicion, ...(sinIdentificar ? { docTipo: DOC_TIPO.CONSUMIDOR_FINAL } : {}) };
+                      })
                     }
                   >
                     <SelectTrigger>
