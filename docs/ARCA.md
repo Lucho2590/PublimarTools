@@ -29,7 +29,7 @@ La app factura siempre con el CUIT del emisor (`Auth.Cuit`), así que el CUIT de
 2. En ARCA, **actuando en representación de la empresa** → **Administración de Certificados Digitales** (si no aparece, adherirlo como la empresa) → agregar alias → subir el CSR → descargar el `.crt`.
 3. En ARCA, como la empresa → **Administrador de Relaciones de Clave Fiscal** → *Nueva relación* → *Representado* = la empresa → ARCA → WebServices → el servicio → *Representante*: Buscar → el certificado (computador fiscal) con el alias creado → Confirmar. Hacerlo para **dos** servicios:
    - **Facturación Electrónica** (wsfe).
-   - **Consulta a Padrón Constancia de Inscripción** (ws_sr_constancia_inscripcion).
+   - **Consulta de constancia de inscripción** (ws_sr_constancia_inscripcion).
 
    Sin este paso el login falla con `coe.notAuthorized: Computador no autorizado a acceder al servicio`. Tarda unos minutos en impactar.
 4. En ARCA → **Administración de Puntos de Venta y Domicilios** → nuevo punto de venta con sistema **"Factura Electrónica – Monotributo / Responsable Inscripto – Web Services"**. Tiene que ser distinto del que se usa en *Comprobantes en línea* y **de uso exclusivo de la app**: ARCA numera por CUIT + punto de venta + tipo, y si otro sistema emite en el mismo, las numeraciones chocan.

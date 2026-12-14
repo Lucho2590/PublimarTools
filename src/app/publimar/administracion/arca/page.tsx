@@ -886,7 +886,7 @@ function CertificatePanel({
             <p className="text-sm text-muted-foreground">
               {environment === "homologacion"
                 ? "Con el .csr se crea el certificado en WSASS y se lo autoriza para wsfe y ws_sr_constancia_inscripcion."
-                : "Se sube el .csr, se descarga el .crt y se lo asocia a Facturación Electrónica y a Consulta a Padrón."}
+                : "Se sube el .csr, se descarga el .crt y se lo asocia a Facturación Electrónica y a Consulta de constancia de inscripción."}
             </p>
           )}
           <Button size="sm" variant="outline" onClick={onOpenGuide}>
@@ -1039,7 +1039,7 @@ function ArcaTodo({
           </>,
           <>
             {v("Administrador de Relaciones")} representando a {v(empresa)} ({formatCuit(emisor)}) → Nueva relación →{" "}
-            {v("Facturación Electrónica")} y {v("Consulta a Padrón Constancia de Inscripción")}, con el certificado{" "}
+            {v("Facturación Electrónica")} y {v("Consulta de constancia de inscripción")}, con el certificado{" "}
             {v(alias)} como representante.
           </>,
           <>Subí el <code>.crt</code> en el paso C.</>,
@@ -1056,7 +1056,7 @@ function ArcaTodo({
           <>
             {v("Administrador de Relaciones")} → Nueva relación → Representado: {v(empresa)} → ARCA → WebServices →{" "}
             {v("Facturación Electrónica")} → Representante: Buscar → el computador fiscal {v(alias)} → Confirmar.
-            Repetí con {v("Consulta a Padrón Constancia de Inscripción")}. Tarda unos minutos en impactar.
+            Repetí con {v("Consulta de constancia de inscripción")}. Tarda unos minutos en impactar.
           </>,
           <>Subí el <code>.crt</code> en el paso C.</>,
         ];

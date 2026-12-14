@@ -21,6 +21,10 @@ export async function getArcaClient(): Promise<TArcaClient> {
     cert: ctx.certPem,
     key: ctx.keyPem,
     ticketStorage: new ManagedTicketStorage(ctx),
+    // El servidor de facturación de producción (servicios1.afip.gov.ar) negocia TLS con
+    // una clave DH de 1024 bits, que el Node de Vercel rechaza por defecto
+    // ("dh key too small"). El agente del SDK baja ese mínimo solo para ARCA.
+    useHttpsAgent: true,
   });
   return { arca, ctx };
 }
