@@ -32,7 +32,12 @@ import { MoneyInput } from "@/components/ui/money-input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { CuitInput } from "@/components/cuit-input";
 import { getArcaConfig, getArcaStatus, postArcaConfig, type TArcaStatus } from "@/lib/arca/api";
-import { CONDICION_IVA_EMISOR, DEFAULT_UMBRAL_CONSUMIDOR_FINAL } from "@/lib/arca/constants";
+import {
+  CONDICION_IVA_EMISOR,
+  DEFAULT_CERT_ALIAS,
+  DEFAULT_UMBRAL_CONSUMIDOR_FINAL,
+  cleanCertAlias,
+} from "@/lib/arca/constants";
 import { cleanCuit, formatCuit, isValidCuitChecksum } from "@/lib/cuit";
 import { cn } from "@/lib/utils";
 import type { TArcaEnvironment, TArcaPublicConfig } from "@/types/arca";
@@ -681,7 +686,7 @@ function CertificatePanel({
 }) {
   const { data: user } = useUser();
   const info = config.certs[environment];
-  const [alias, setAlias] = useState(info.csrAlias || "banderas-app");
+  const [alias, setAlias] = useState(cleanCertAlias(info.csrAlias) || DEFAULT_CERT_ALIAS);
   const [titularCuit, setTitularCuit] = useState(info.titularCuit || config.cuit);
   const [regen, setRegen] = useState(false);
   const [certPem, setCertPem] = useState("");
@@ -851,8 +856,12 @@ function CertificatePanel({
                 >
                   <CuitInput value={titularCuit} onValueChange={setTitularCuit} />
                 </Field>
-                <Field label="Nombre (alias)">
-                  <Input value={alias} onChange={(e) => setAlias(e.target.value)} placeholder="banderas-app" />
+                <Field label="Nombre (alias)" hint="Solo letras y números: ARCA no acepta guiones ni espacios.">
+                  <Input
+                    value={alias}
+                    onChange={(e) => setAlias(cleanCertAlias(e.target.value))}
+                    placeholder={DEFAULT_CERT_ALIAS}
+                  />
                 </Field>
               </div>
               <div className="flex flex-wrap gap-2">
@@ -992,7 +1001,8 @@ function ArcaTodo({
   const emisor = cleanCuit(emisorCuit);
   const empresa = emisorRazonSocial || "la empresa";
   const otraPersona = titular.length === 11 && titular !== emisor;
-  const alias = info.csrAlias || "banderas-app";
+  // Un pedido viejo puede tener guiones en el nombre: en ARCA se carga sin ellos.
+  const alias = cleanCertAlias(info.csrAlias) || DEFAULT_CERT_ALIAS;
   const v = (t: string) => <b className="font-semibold text-slate-900">{t}</b>;
   const items: React.ReactNode[] =
     environment === "homologacion"
@@ -1002,7 +1012,7 @@ function ArcaTodo({
             (si no aparece, adherilo en el Administrador de Relaciones).
           </>,
           <>
-            {v("Nuevo Certificado")} → nombre {v(info.csrAlias || "banderas-app")} → pegá el contenido del{" "}
+            {v("Nuevo Certificado")} → nombre {v(alias)} (solo letras y números) → pegá el contenido del{" "}
             <code>.csr</code> → copiá el certificado que devuelve.
           </>,
           <>

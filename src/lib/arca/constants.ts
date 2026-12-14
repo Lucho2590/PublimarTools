@@ -135,3 +135,10 @@ export function leyendasFor(condicion: EClientTaxCondition, letra?: TArcaLetra):
 
 /** Umbral por defecto de Factura B a CF sin identificar (configurable; confirmar con el contador). */
 export const DEFAULT_UMBRAL_CONSUMIDOR_FINAL = 10_000_000;
+
+/** Nombre del certificado en ARCA cuando no se elige otro. */
+export const DEFAULT_CERT_ALIAS = "banderasapp";
+
+/** ARCA (WSASS y Certificados Digitales) solo acepta letras y números en el nombre del certificado. */
+export const cleanCertAlias = (alias: string | null | undefined): string =>
+  String(alias || "").replace(/[^A-Za-z0-9]/g, "");

@@ -13,7 +13,12 @@ import type {
   TArcaEnvironment,
   TArcaPublicConfig,
 } from "@/types/arca";
-import { CONDICION_IVA_EMISOR, DEFAULT_UMBRAL_CONSUMIDOR_FINAL } from "../constants";
+import {
+  CONDICION_IVA_EMISOR,
+  DEFAULT_CERT_ALIAS,
+  DEFAULT_UMBRAL_CONSUMIDOR_FINAL,
+  cleanCertAlias,
+} from "../constants";
 import { decryptSecret, encryptSecret, isEncryptionConfigured } from "./secretBox";
 
 export const ARCA_CONFIG_COLLECTION = "arcaConfig";
@@ -213,7 +218,7 @@ export async function generateCsr(
   csr.setSubject([
     { shortName: "C", value: "AR" },
     { shortName: "O", value: s.razonSocial },
-    { shortName: "CN", value: alias.trim() || "banderas-app" },
+    { shortName: "CN", value: cleanCertAlias(alias) || DEFAULT_CERT_ALIAS },
     { name: "serialNumber", value: `CUIT ${cuit}` },
   ]);
   csr.sign(forgeKey, forge.md.sha256.create());
