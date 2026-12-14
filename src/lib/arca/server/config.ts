@@ -42,6 +42,8 @@ type TStoredConfig = {
   puntoVenta?: number;
   environment?: TArcaEnvironment;
   umbralConsumidorFinal?: number;
+  /** ARCA no habilitó al emisor a emitir clase A: en su lugar se emite Factura M. */
+  facturaM?: boolean;
   certs?: Partial<Record<TArcaEnvironment, TStoredCert>>;
   updatedAt?: string;
   updatedBy?: string;
@@ -122,6 +124,7 @@ export async function getPublicConfig(): Promise<TArcaPublicConfig> {
       homologacion: certInfo(s.certs?.homologacion),
       produccion: certInfo(s.certs?.produccion),
     },
+    facturaM: !!s.facturaM,
     encryptionConfigured: isEncryptionConfigured(),
     updatedAt: s.updatedAt,
   };
@@ -155,6 +158,18 @@ export async function saveEmisor(input: TEmisorInput, uid: string): Promise<void
       updatedAt: new Date().toISOString(),
       updatedBy: uid,
     },
+    { merge: true },
+  );
+}
+
+/**
+ * Recuerda si el emisor tiene que emitir Factura M en vez de A. Lo activa la
+ * emisión cuando ARCA rechaza una Factura A con el error 10000; el admin lo
+ * puede desactivar cuando ARCA lo habilita para clase A.
+ */
+export async function setFacturaM(value: boolean, uid: string): Promise<void> {
+  await configRef().set(
+    { facturaM: !!value, updatedAt: new Date().toISOString(), updatedBy: uid },
     { merge: true },
   );
 }
@@ -222,7 +237,6 @@ export async function generateCsr(
     },
     { merge: true },
   );
-  await clearTickets(environment);
   return csrPem;
 }
 
@@ -267,7 +281,6 @@ export async function saveCertificate(
     },
     { merge: true },
   );
-  await clearTickets(environment);
   return certInfo({ ...stored, ...info, certCuit: info.certCuit || undefined });
 }
 
@@ -281,7 +294,6 @@ export async function setAuthCuit(authCuit: TArcaAuthCuit, uid: string): Promise
     },
     { merge: true },
   );
-  await clearTickets("homologacion");
 }
 
 export type TEmisionContext = {
@@ -289,6 +301,8 @@ export type TEmisionContext = {
   cuit: string;
   puntoVenta: number;
   umbralConsumidorFinal: number;
+  /** true: las facturas clase A salen como M (ver setFacturaM). */
+  facturaM: boolean;
   certPem: string;
   keyPem: string;
   emisor: TArcaEmisorSnapshot;
@@ -319,6 +333,7 @@ export async function getEmisionContext(): Promise<TEmisionContext> {
     cuit,
     puntoVenta: Number(s.puntoVenta) || 0,
     umbralConsumidorFinal: Number(s.umbralConsumidorFinal) || DEFAULT_UMBRAL_CONSUMIDOR_FINAL,
+    facturaM: !!s.facturaM,
     certPem: stored.certPem,
     keyPem: decryptSecret(stored.keyEnc),
     emisor: {
@@ -333,19 +348,12 @@ export async function getEmisionContext(): Promise<TEmisionContext> {
 }
 
 // --------------------------------------------------------------------------
-// Tickets WSAA (uno por ambiente y servicio, cifrados)
+// Tickets WSAA (uno por ambiente y servicio, cifrados). Los maneja ticket.ts.
+// No se borran nunca: mientras un ticket está vigente ARCA no emite otro, así
+// que borrarlo deja a la app sin poder facturar hasta que venza. Si cambia el
+// certificado, el ticket guardado se reconoce por su huella y se pide otro.
 // --------------------------------------------------------------------------
 
 export function ticketDocId(environment: TArcaEnvironment, service: string): string {
   return `ticket_${environment}_${service}`;
-}
-
-async function clearTickets(environment: TArcaEnvironment): Promise<void> {
-  const col = getFirestoreAdmin().collection(ARCA_CONFIG_COLLECTION);
-  const snap = await col.get();
-  const batch = getFirestoreAdmin().batch();
-  snap.docs
-    .filter((d) => d.id.startsWith(`ticket_${environment}_`))
-    .forEach((d) => batch.delete(d.ref));
-  await batch.commit();
 }

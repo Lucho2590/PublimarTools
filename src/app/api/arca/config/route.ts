@@ -4,6 +4,7 @@
 //   POST { action: "generateCsr", environment, alias, titularCuit } → { csrPem }
 //   POST { action: "uploadCert", environment, certPem }
 //   POST { action: "setAuthCuit", authCuit } (solo homologación)
+//   POST { action: "setFacturaM", facturaM } (emitir Factura M en vez de A)
 
 import { NextRequest, NextResponse } from "next/server";
 import {
@@ -12,6 +13,7 @@ import {
   saveCertificate,
   saveEmisor,
   setAuthCuit,
+  setFacturaM,
 } from "@/lib/arca/server/config";
 import { errorResponse, requireArcaUser } from "@/lib/arca/server/routeAuth";
 import type { TArcaEnvironment } from "@/types/arca";
@@ -66,6 +68,9 @@ export async function POST(request: NextRequest) {
         break;
       case "setAuthCuit":
         await setAuthCuit(body.authCuit === "certificado" ? "certificado" : "emisor", auth.uid);
+        break;
+      case "setFacturaM":
+        await setFacturaM(body.facturaM === true, auth.uid);
         break;
       default:
         return NextResponse.json({ error: "Acción inválida" }, { status: 400 });

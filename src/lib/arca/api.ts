@@ -106,3 +106,22 @@ export type TArcaStatus = {
 export function getArcaStatus(user: User | null | undefined): Promise<TArcaStatus> {
   return call(user, "/api/arca/status");
 }
+
+/** Comprobantes sin terminar (ARCA no confirmó si los autorizó). Solo admin. */
+export async function getArcaPendientes(user: User | null | undefined): Promise<TArcaInvoice[]> {
+  const { invoices } = await call<{ invoices: TArcaInvoice[] }>(user, "/api/arca/reconciliar");
+  return invoices;
+}
+
+export type TArcaReconcileResult = { id: string; status: TArcaInvoice["status"]; numero?: string; message?: string };
+
+/**
+ * Retoma (`send`) o descarta (`resolve`) comprobantes sin terminar. En los dos
+ * casos primero se consulta en ARCA si ya estaban autorizados. Sin `id`: todos.
+ */
+export function reconciliarArca(
+  user: User | null | undefined,
+  body: { id?: string; mode?: "send" | "resolve" } = {},
+): Promise<{ results: TArcaReconcileResult[]; invoices: TArcaInvoice[] }> {
+  return call(user, "/api/arca/reconciliar", { method: "POST", body: JSON.stringify(body) });
+}

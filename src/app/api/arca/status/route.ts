@@ -35,7 +35,15 @@ export async function GET(request: NextRequest) {
     const ultimos: { tipo: string; ultimo: string }[] = [];
     const wsfeAuth = await check(async () => {
       if (!ctx.puntoVenta) throw new Error("Falta el punto de venta");
-      for (const tipo of Object.values(CBTE_TIPO)) {
+      // Los tipos que emite este emisor: A/B, o M en lugar de A si ARCA no lo habilitó para clase A.
+      const tipos = [
+        ...(ctx.facturaM
+          ? [CBTE_TIPO.FACTURA_M, CBTE_TIPO.NOTA_CREDITO_M]
+          : [CBTE_TIPO.FACTURA_A, CBTE_TIPO.NOTA_CREDITO_A]),
+        CBTE_TIPO.FACTURA_B,
+        CBTE_TIPO.NOTA_CREDITO_B,
+      ];
+      for (const tipo of tipos) {
         const r = await billing.getLastVoucher(ctx.puntoVenta, tipo);
         const errs = Array.isArray(r.errors?.err) ? r.errors!.err : r.errors?.err ? [r.errors.err] : [];
         if (errs.length) throw new Error(errs.map((e: any) => `${e.code}: ${e.msg}`).join(" · "));

@@ -146,17 +146,22 @@ const PRODUCCION: TStep[] = [
   {
     title: "Generá el pedido de certificado de producción",
     where: "PublimarTools → Certificado digital → Producción",
-    body: <p>Tocá {b("Generar CSR")} en la pestaña Producción. Es un pedido distinto al de pruebas.</p>,
+    body: (
+      <p>
+        En la pestaña Producción dejá en {b("CUIT del certificado")} el CUIT de la empresa y tocá {b("Generar CSR")}.
+        Es un pedido distinto al de pruebas: un certificado de pruebas no sirve en producción.
+      </p>
+    ),
   },
   {
     title: "Subí el CSR y descargá el certificado",
     where: "ARCA → Administración de Certificados Digitales",
     body: (
       <p>
-        Si no aparece el servicio, adherilo desde el Administrador de Relaciones. Elegí tu CUIT (el que cargaste como
-        &quot;quien entra a ARCA&quot;) →{" "}
-        {b("Agregar alias")} → poné un nombre, subí el <code>.csr</code> → {b("Agregar alias")}. Después entrá al
-        alias y {b("descargá el certificado")} (<code>.crt</code>).
+        Una empresa no tiene clave fiscal propia: entrá con la tuya y elegí {b("actuar en representación de la empresa")}.
+        Si no aparece el servicio, adherilo (como la empresa) desde el Administrador de Relaciones. Después{" "}
+        {b("Agregar alias")} → poné el nombre, subí el <code>.csr</code> → {b("Agregar alias")}. Entrá al alias y{" "}
+        {b("descargá el certificado")} (<code>.crt</code>).
       </p>
     ),
     link: { href: ARCA_LOGIN, label: "Ingresar a ARCA" },
@@ -167,9 +172,9 @@ const PRODUCCION: TStep[] = [
     body: (
       <>
         <p>
-          Si el certificado es tuyo y factura una empresa, al entrar elegí {b("representar a la empresa")}. Después{" "}
-          {b("Buscar")} → ARCA → WebServices → {b("Facturación Electrónica")}. En {b("Representante")} elegí el
-          certificado (computador fiscal) con el alias que creaste → Confirmar.
+          Siempre actuando como la empresa: {b("Representado")} = la empresa → {b("Buscar")} → ARCA → WebServices →{" "}
+          {b("Facturación Electrónica")}. En {b("Representante")} tocá Buscar y elegí el certificado (computador
+          fiscal) con el alias que creaste → Confirmar. Tarda unos minutos en impactar.
         </p>
         <p>
           Repetí con {b("Consulta a Padrón Constancia de Inscripción")} para que funcione la validación de CUIT.
@@ -187,7 +192,12 @@ const PRODUCCION: TStep[] = [
         ese número en {b("Punto de venta")} de esta pantalla.
       </p>
     ),
-    tip: <>Tiene que ser un punto de venta nuevo: el que se usa en &quot;Comprobantes en línea&quot; no sirve para web services.</>,
+    tip: (
+      <>
+        Tiene que ser un punto de venta nuevo y de uso exclusivo de esta app: el de &quot;Comprobantes en línea&quot; no
+        sirve para web services, y si otro sistema factura en el mismo, las numeraciones chocan.
+      </>
+    ),
   },
   {
     title: "Cargá el certificado, pasá a producción y probá",
@@ -220,7 +230,12 @@ const PROBLEMAS: { error: string; causa: React.ReactNode }[] = [
   },
   {
     error: "\"Ya hay un ticket de acceso vigente\"",
-    causa: <>Se pidió acceso desde otro sistema con el mismo certificado. Esperá unos minutos y reintentá.</>,
+    causa: (
+      <>
+        Se pidió acceso desde otro sistema con el mismo certificado. ARCA da un solo acceso por certificado y servicio y
+        dura hasta 12 horas: usá un certificado (alias) propio para esta app y reintentá cuando venza.
+      </>
+    ),
   },
   {
     error: "El padrón no devuelve datos de un CUIT",
@@ -269,7 +284,7 @@ export function ArcaGuideDialog({
             </p>
             <ul className="space-y-2 text-sm text-slate-700">
               {[
-                <>Clave fiscal {b("nivel 3")} del titular del CUIT de Banderas o, si es una sociedad, de quien la representa (el certificado sale a nombre de esa persona).</>,
+                <>Clave fiscal {b("nivel 3")} del titular del CUIT de Banderas o, si es una sociedad, de quien la administra en ARCA (en pruebas el certificado sale a nombre de esa persona; en producción, de la empresa).</>,
                 <>Banderas tiene que ser {b("Responsable Inscripto")}: es la condición que emite Factura A y B.</>,
                 <>La variable {b("ARCA_ENCRYPTION_KEY")} cargada en el servidor (si falta, esta pantalla lo avisa arriba).</>,
                 <>Unos 20 minutos para pruebas y otros 20 para producción.</>,
