@@ -4046,6 +4046,7 @@ export function SaleDetailsModal({
                 c.id === (typedSale.clientId || (typeof typedSale.client === "string" ? typedSale.client : typedSale.client?.id)),
             ) ?? null
           }
+          clients={clients as unknown as TClient[]}
         />
       )}
     </>

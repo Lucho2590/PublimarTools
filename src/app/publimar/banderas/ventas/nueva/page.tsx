@@ -59,7 +59,10 @@ import {
 } from "@/lib/totals";
 import { DiscountInput } from "@/components/admin/DiscountInput";
 import { useClients } from "@/hooks/useClients";
-import { EClientSection } from "@/types/client";
+import { EClientSection, TClient } from "@/types/client";
+import { FacturarVentaPrompt, type TVentaRegistrada } from "@/components/arca/FacturarVentaPrompt";
+import { canEmitArca } from "@/lib/arca/roles";
+import { saleInvoiceStatus } from "@/lib/arca/amounts";
 import { useAuditLog } from "@/hooks/useAuditLog";
 import { AccountSelect } from "@/components/admin/AccountSelect";
 import { createSale, hydrateLineFromCatalog } from "@/lib/sales";
@@ -109,6 +112,8 @@ export default function NuevaVentaPage() {
   const { quotes } = useQuotes();
 
   const [loading, setLoading] = useState(false);
+  // Venta recién guardada: confirma el registro y pregunta si se factura antes de salir de la página.
+  const [ventaRegistrada, setVentaRegistrada] = useState<(TVentaRegistrada & { nextHref: string }) | null>(null);
   const [searchTerm, setSearchTerm] = useState("");
   const [selectedCategory, setSelectedCategory] = useState<string>("");
   const [items, setItems] = useState<SaleItem[]>([]);
@@ -920,6 +925,9 @@ export default function NuevaVentaPage() {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
 
+    // La venta ya se guardó y está abierto el cuadro de facturación: no registrarla de nuevo.
+    if (loading || ventaRegistrada) return;
+
     if (items.length === 0) {
       toast.error("No hay productos en la venta");
       return;
@@ -1022,6 +1030,7 @@ export default function NuevaVentaPage() {
         bank: derivedBank,
         accountId: primaryAccountId,
         formasPago: formasPagoValidas,
+        isInvoiced: facturas.length > 0,
         invoiceNumber: isInvoiced ? invoiceNumber : null,
         facturas: facturas.length > 0 ? facturas : [],
         ...(waOrder ? { whatsappOrderId: waOrder.id } : {}),
@@ -1042,13 +1051,27 @@ export default function NuevaVentaPage() {
 
       if (stockWarning) toast.warning(stockWarning);
       else toast.success("Venta registrada con éxito");
+      let nextHref = "/publimar/banderas/ventas";
       if (waOrder && saleId) {
         await markWhatsappOrderProcessed(firestore, waOrder.id, { type: "sale", id: saleId, number: saleData.number }, user?.uid);
-        router.push(`/publimar/whatsapp/pedidos?p=${encodeURIComponent(waOrder.id)}`);
+        nextHref = `/publimar/whatsapp/pedidos?p=${encodeURIComponent(waOrder.id)}`;
+      }
+
+      // La venta ya está guardada: recién ahora se puede facturar (ARCA factura
+      // contra el documento). Se sale de la página cuando se cierra el cuadro.
+      const canInvoice = canEmitArca(userRole) && saleInvoiceStatus(saleData) !== "full";
+      if (canInvoice || stockWarning) {
+        setVentaRegistrada({
+          sale: { ...saleData, id: saleId },
+          client: (cliente && (clients as unknown as TClient[])?.find((c) => c.id === cliente)) || null,
+          stockWarning,
+          canInvoice,
+          nextHref,
+        });
         return;
       }
-      router.push("/publimar/banderas/ventas");
-      
+      router.push(nextHref);
+
     } catch (error) {
       console.error("Error al registrar la venta:", error);
       toast.error("Error al registrar la venta");
@@ -2287,7 +2310,7 @@ export default function NuevaVentaPage() {
             <Button
               type="submit"
               className="bg-blue-900 hover:bg-blue-800 text-white"
-              disabled={loading}
+              disabled={loading || !!ventaRegistrada}
             >
               {loading ? (
                 <>
@@ -2304,6 +2327,12 @@ export default function NuevaVentaPage() {
           </CardFooter>
         </Card>
       </form>
+
+      <FacturarVentaPrompt
+        venta={ventaRegistrada}
+        clients={clients as unknown as TClient[]}
+        onDone={() => router.push(ventaRegistrada?.nextHref || "/publimar/banderas/ventas")}
+      />
     </div>
   );
 }

@@ -105,9 +105,56 @@ export function pendingToInvoice(total: number, facturas: TFactura[] | undefined
   return Math.max(0, round2(Number(total || 0) - invoicedNet(facturas)));
 }
 
+/**
+ * Cuánto de una venta está facturado, para la lista y para decidir si se
+ * ofrece facturar:
+ * - none: nada facturado.
+ * - partial: tiene facturas pero queda saldo.
+ * - full: no queda nada por facturar.
+ *
+ * Una factura cargada a mano sin monto no dice cuánto cubre: se toma como
+ * total para no ofrecer facturar de nuevo algo que ya puede estar facturado.
+ */
+export type TSaleInvoiceStatus = "none" | "partial" | "full";
+
+type TInvoiceStatusSource = {
+  total?: number;
+  finalTotal?: number | null;
+  isInvoiced?: boolean;
+  facturas?: TFactura[] | null;
+};
+
+export function saleInvoiceStatus(sale: TInvoiceStatusSource): TSaleInvoiceStatus {
+  const facturas = Array.isArray(sale.facturas) ? sale.facturas : [];
+  if (!facturas.length) return sale.isInvoiced ? "full" : "none";
+  const manualSinMonto = facturas.some((f) => !f.arcaInvoiceId && f.kind !== "nc" && !(Number(f.monto) > 0));
+  if (manualSinMonto) return "full";
+  // Todo anulado con notas de crédito: vuelve a estar sin facturar.
+  if (invoicedNet(facturas) <= 0.009) return "none";
+  const total = Number(sale.finalTotal ?? sale.total) || 0;
+  return pendingToInvoice(total, facturas) > 0.009 ? "partial" : "full";
+}
+
 // --------------------------------------------------------------------------
 // Ítems del comprobante
 // --------------------------------------------------------------------------
+
+/** Largo máximo del concepto escrito a mano. */
+export const MAX_CONCEPTO_LEN = 1000;
+
+/**
+ * Limpia el concepto escrito a mano: sin caracteres de control ni renglones
+ * en blanco de más. Lo usan el diálogo (vista previa) y el servidor.
+ */
+export function normalizeConcepto(text: unknown): string {
+  return String(text ?? "")
+    .replace(/\r\n?/g, "\n")
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\u0000-\u0009\u000B-\u001F\u007F]/g, " ")
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
 
 type TSourceLine = {
   productName?: string;
@@ -159,7 +206,7 @@ export function buildTotalItems(lines: TSourceLine[], total: number): TArcaItem[
   return items;
 }
 
-/** Una sola línea (pagos, saldo o monto libre). */
+/** Una sola línea (pagos, saldo, monto libre o el total con un concepto propio). */
 export function buildSingleItem(descripcion: string, monto: number): TArcaItem[] {
   const m = round2(monto);
   return [{ descripcion: descripcion.trim() || "Pago a cuenta", cantidad: 1, precioUnitario: m, subtotal: m }];

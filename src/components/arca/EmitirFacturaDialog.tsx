@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useUser } from "reactfire";
+import { useFirestore, useUser } from "reactfire";
 import { AlertTriangle, CheckCircle2, FileDown, Loader2, Receipt } from "lucide-react";
 import { toast } from "sonner";
 import {
@@ -14,6 +14,8 @@ import {
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
+import { ProductAutocomplete, type AutocompleteOption } from "@/components/ui/product-autocomplete";
 import { Label } from "@/components/ui/label";
 import { MoneyInput } from "@/components/ui/money-input";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -29,10 +31,12 @@ import { ArcaPadronBadge, ValidarCuitButton, padronSnapshot } from "./ValidarCui
 import { ArcaApiError, consultarPadron, emitirFactura, newRequestId } from "@/lib/arca/api";
 import { ArcaObservaciones } from "./ArcaObservaciones";
 import {
+  MAX_CONCEPTO_LEN,
   buildSingleItem,
   buildTotalItems,
   invoicedNet,
   listInvoiceablePayments,
+  normalizeConcepto,
   round2,
   splitIva,
   summarizeLines,
@@ -49,7 +53,10 @@ import { cleanCuit, formatCuit, isValidCuitChecksum } from "@/lib/cuit";
 import { taxConditionOptions } from "@/lib/taxCondition";
 import { cn, formatDate, formatearPrecio } from "@/lib/utils";
 import { PAYMENT_METHOD_LABELS, EPaymentMethod } from "@/types/sale";
-import { EClientTaxCondition, TClient } from "@/types/client";
+import { EClientStatus, EClientTaxCondition, TClient } from "@/types/client";
+import { useAuditLog } from "@/hooks/useAuditLog";
+import { linkClientToSale } from "@/lib/sales";
+import { isDeleted } from "@/lib/softDelete";
 import type {
   TArcaAlcance,
   TArcaInvoice,
@@ -92,8 +99,18 @@ type Props = {
   doc: Record<string, any> & { id: string };
   /** Ficha del cliente (para sus razones sociales y condición IVA). */
   client?: TClient | null;
+  /**
+   * Fichas para buscar a quién facturar cuando la venta se cargó sin cliente.
+   * El cliente elegido queda vinculado a la venta al emitir.
+   */
+  clients?: TClient[];
   onEmitted?: (invoice: TArcaInvoice) => void;
+  /** Se vinculó un cliente a la venta (para que quien guarda una copia local la actualice). */
+  onClientLinked?: (client: TClient) => void;
 };
+
+const CF_KEY = "cf";
+const MANUAL_KEY = "manual";
 
 function buildReceptorOptions(doc: Props["doc"], client?: TClient | null): TReceptorOption[] {
   const options: TReceptorOption[] = [];
@@ -122,7 +139,8 @@ function buildReceptorOptions(doc: Props["doc"], client?: TClient | null): TRece
       docTipo: clientCuit ? DOC_TIPO.CUIT : dni ? DOC_TIPO.DNI : DOC_TIPO.CONSUMIDOR_FINAL,
       docNro: clientCuit || dni,
       razonSocial: clientName,
-      condicion: client.taxCondition,
+      // Sin CUIT no puede llevar Factura A: si la ficha no dice otra cosa, es consumidor final.
+      condicion: client.taxCondition ?? (clientCuit ? undefined : EClientTaxCondition.CONSUMIDOR_FINAL),
       domicilio: client.address || doc.direccion || "",
       padron: client.arcaPadron,
     });
@@ -153,8 +171,18 @@ function buildReceptorOptions(doc: Props["doc"], client?: TClient | null): TRece
     });
   }
   options.push({
-    key: "manual",
-    label: "Otro CUIT / consumidor final",
+    key: CF_KEY,
+    label: "Consumidor final · Factura B",
+    origen: "manual",
+    docTipo: DOC_TIPO.CONSUMIDOR_FINAL,
+    docNro: "",
+    razonSocial: "",
+    condicion: EClientTaxCondition.CONSUMIDOR_FINAL,
+    domicilio: "",
+  });
+  options.push({
+    key: MANUAL_KEY,
+    label: "Otro CUIT o DNI",
     origen: "manual",
     docTipo: DOC_TIPO.CUIT,
     docNro: "",
@@ -179,12 +207,35 @@ function formFromOption(o: TReceptorOption): TForm {
 const padronIsFresh = (p?: TArcaPadronSnapshot) =>
   !!p?.validatedAt && Date.now() - new Date(p.validatedAt).getTime() < PADRON_MAX_AGE_MS;
 
-export function EmitirFacturaDialog({ open, onOpenChange, source, doc, client, onEmitted }: Props) {
+/** La venta no tiene cliente: se puede buscar uno al facturar. */
+const saleHasNoClient = (doc: Props["doc"], client?: TClient | null) => !doc.clientId && !doc.client && !client;
+
+export function EmitirFacturaDialog({
+  open,
+  onOpenChange,
+  source,
+  doc,
+  client,
+  clients,
+  onEmitted,
+  onClientLinked,
+}: Props) {
   const { data: user } = useUser();
-  const options = useMemo(() => buildReceptorOptions(doc, client), [doc, client]);
+  const firestore = useFirestore();
+  const { logEvent } = useAuditLog();
+  // Cliente elegido con el buscador (solo ventas sin cliente).
+  const [pickedClient, setPickedClient] = useState<TClient | null>(null);
+  const effectiveClient = pickedClient ?? client ?? null;
+  const options = useMemo(() => buildReceptorOptions(doc, effectiveClient), [doc, effectiveClient]);
   const [form, setForm] = useState<TForm>(() => formFromOption(options[0]));
   const [padronNote, setPadronNote] = useState<string | null>(null);
+  const [padronError, setPadronError] = useState<string | null>(null);
   const [autoValidating, setAutoValidating] = useState(false);
+  // Se fija al abrir: al vincular el cliente la venta deja de estar "sin cliente".
+  const [canPick, setCanPick] = useState(false);
+  /** El usuario ya tocó el receptor: no se le pisa si la ficha llega tarde. */
+  const receptorTouchedRef = useRef(false);
+  const linkedClientIdRef = useRef<string | null>(null);
 
   const total = round2(Number(source === "sale" ? doc.finalTotal ?? doc.total : doc.total) || 0);
   const facturado = invoicedNet(doc.facturas);
@@ -198,6 +249,8 @@ export function EmitirFacturaDialog({ open, onOpenChange, source, doc, client, o
   const [pagoKeys, setPagoKeys] = useState<string[]>([]);
   const [montoLibre, setMontoLibre] = useState(0);
   const [descripcion, setDescripcion] = useState("");
+  /** Alcance "total": reemplazar el detalle de ítems por un concepto escrito a mano. */
+  const [conceptoPropio, setConceptoPropio] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [emitting, setEmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -207,18 +260,32 @@ export function EmitirFacturaDialog({ open, onOpenChange, source, doc, client, o
   // Reset al abrir.
   useEffect(() => {
     if (!open) return;
-    setForm(formFromOption(options[0]));
+    setPickedClient(null);
+    setCanPick(source === "sale" && !!clients && saleHasNoClient(doc, client));
+    receptorTouchedRef.current = false;
+    linkedClientIdRef.current = null;
+    setForm(formFromOption(buildReceptorOptions(doc, client)[0]));
     setPadronNote(null);
+    setPadronError(null);
     setAlcance(defaultAlcance);
     setPagoKeys(freePayments.length === 1 ? [freePayments[0].key] : []);
     setMontoLibre(0);
     setDescripcion("");
+    setConceptoPropio(false);
     setConfirming(false);
     setError(null);
     setEmitted(null);
     requestIdRef.current = newRequestId();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
+
+  // La ficha del cliente puede llegar después de abrir (carga de Firestore):
+  // se vuelve a proponer el receptor, salvo que el usuario ya lo haya cambiado.
+  useEffect(() => {
+    if (!open || emitted || receptorTouchedRef.current || pickedClient) return;
+    setForm(formFromOption(buildReceptorOptions(doc, client)[0]));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [client?.id]);
 
   const label = source === "order" ? "Orden" : "Venta";
   const docNumber = doc.number ? String(doc.number) : doc.id;
@@ -237,20 +304,23 @@ export function EmitirFacturaDialog({ open, onOpenChange, source, doc, client, o
         return round2(montoLibre);
     }
   })();
+  const concepto = normalizeConcepto(descripcion);
   const items =
     alcance === "total"
-      ? buildTotalItems(lines, total)
-      : buildSingleItem(
-          descripcion || (alcance === "saldo" ? `Saldo ${label} N° ${docNumber}` : defaultDesc),
-          monto,
-        );
+      ? conceptoPropio && concepto
+        ? buildSingleItem(concepto, total)
+        : buildTotalItems(lines, total)
+      : buildSingleItem(concepto || (alcance === "saldo" ? `Saldo ${label} N° ${docNumber}` : defaultDesc), monto);
   const { neto, iva } = splitIva(monto);
   const fiscal = form.condicion ? CONDICION_FISCAL[form.condicion] : null;
   const leyendas = form.condicion ? leyendasFor(form.condicion) : [];
 
   const applyPadron = (snapshot: TArcaPadronSnapshot) => {
+    setPadronError(null);
     setForm((prev) => {
-      if (prev.condicion && prev.condicion !== snapshot.condicion) {
+      // Solo se avisa la diferencia contra una ficha guardada, no contra lo tipeado.
+      const deFicha = prev.optionKey !== CF_KEY && prev.optionKey !== MANUAL_KEY;
+      if (deFicha && prev.condicion && prev.condicion !== snapshot.condicion) {
         setPadronNote(
           `ARCA informa ${CONDICION_FISCAL[snapshot.condicion].label}; en la ficha figuraba ${CONDICION_FISCAL[prev.condicion].label}. Se usa la de ARCA.`,
         );
@@ -269,13 +339,52 @@ export function EmitirFacturaDialog({ open, onOpenChange, source, doc, client, o
 
   const selectedOption = options.find((o) => o.key === form.optionKey);
   const cacheTarget =
-    client?.id && selectedOption && cleanCuit(form.docNro) === cleanCuit(selectedOption.docNro)
+    effectiveClient?.id && selectedOption && cleanCuit(form.docNro) === cleanCuit(selectedOption.docNro)
       ? selectedOption.origen === "cliente"
-        ? { clientId: client.id }
+        ? { clientId: effectiveClient.id }
         : selectedOption.origen === "razonSocialAlt"
-        ? { clientId: client.id, razonIndex: selectedOption.razonIndex ?? null }
+        ? { clientId: effectiveClient.id, razonIndex: selectedOption.razonIndex ?? null }
         : undefined
       : undefined;
+
+  /** El cliente elegido con el buscador es a quien se factura: queda vinculado a la venta. */
+  const clientToLink =
+    pickedClient && (selectedOption?.origen === "cliente" || selectedOption?.origen === "razonSocialAlt")
+      ? pickedClient
+      : null;
+
+  const clientOptions = useMemo<AutocompleteOption[]>(
+    () =>
+      canPick
+        ? (clients || [])
+            .filter((c) => !isDeleted(c) && c.status !== EClientStatus.INACTIVE)
+            .map((c) => ({
+              id: c.id,
+              label: c.businessName && c.businessName !== c.name ? `${c.name} · ${c.businessName}` : c.name,
+              sublabel: c.cuit ? formatCuit(cleanCuit(c.cuit)) : undefined,
+            }))
+            .sort((a, b) => a.label.localeCompare(b.label, "es"))
+        : [],
+    [canPick, clients],
+  );
+
+  const pickClient = (id: string) => {
+    const picked = (clients || []).find((c) => c.id === id) ?? null;
+    receptorTouchedRef.current = true;
+    setPickedClient(picked);
+    const next = buildReceptorOptions(doc, picked);
+    setForm(formFromOption((picked && next.find((o) => o.key === "cliente")) || next[0]));
+    setPadronNote(null);
+    setPadronError(null);
+    setConfirming(false);
+  };
+
+  /** Cambio hecho a mano en los datos del receptor. */
+  const editForm = (patch: Partial<TForm> | ((prev: TForm) => TForm)) => {
+    receptorTouchedRef.current = true;
+    setConfirming(false);
+    setForm((prev) => (typeof patch === "function" ? patch(prev) : { ...prev, ...patch }));
+  };
 
   // Validación automática en el padrón si la consulta guardada está vencida.
   useEffect(() => {
@@ -283,11 +392,14 @@ export function EmitirFacturaDialog({ open, onOpenChange, source, doc, client, o
     if (padronIsFresh(form.padron)) return;
     let cancelled = false;
     setAutoValidating(true);
+    setPadronError(null);
     consultarPadron(user, form.docNro, cacheTarget)
       .then((r) => {
         if (!cancelled) applyPadron(padronSnapshot(r));
       })
-      .catch(() => undefined) // el botón manual muestra el error si hace falta
+      .catch((e) => {
+        if (!cancelled) setPadronError(e instanceof Error ? e.message : "No se pudo consultar ARCA");
+      })
       .finally(() => !cancelled && setAutoValidating(false));
     return () => {
       cancelled = true;
@@ -297,15 +409,22 @@ export function EmitirFacturaDialog({ open, onOpenChange, source, doc, client, o
 
   // Bloqueos antes de emitir.
   const blockers: string[] = [];
-  if (!form.condicion) blockers.push("Falta la condición frente al IVA del receptor");
-  if (fiscal?.requiresCuit && form.docTipo !== DOC_TIPO.CUIT)
-    blockers.push(`${fiscal.label} lleva Factura A: requiere CUIT`);
-  if (form.docTipo === DOC_TIPO.CUIT && !isValidCuitChecksum(form.docNro)) blockers.push("El CUIT no es válido");
-  if (form.docTipo === DOC_TIPO.DNI && !/^\d{7,8}$/.test(form.docNro)) blockers.push("El DNI no es válido");
-  if (form.docTipo === DOC_TIPO.CONSUMIDOR_FINAL && form.condicion !== EClientTaxCondition.CONSUMIDOR_FINAL)
-    blockers.push("Sin documento solo se puede facturar a consumidor final");
-  if (form.docTipo !== DOC_TIPO.CONSUMIDOR_FINAL && !form.razonSocial.trim())
-    blockers.push("Falta la razón social / nombre");
+  if (form.docTipo === DOC_TIPO.CUIT && !form.docNro) {
+    // Todavía no se cargó a quién: un solo aviso en vez de uno por cada dato que falta.
+    blockers.push(canPick ? "Buscá el cliente o cargá su CUIT" : "Cargá el CUIT de quien recibe la factura");
+  } else {
+    if (!form.condicion) blockers.push("Falta la condición frente al IVA del receptor");
+    if (fiscal?.requiresCuit && form.docTipo !== DOC_TIPO.CUIT)
+      blockers.push(`${fiscal.label} lleva Factura A: requiere CUIT`);
+    if (form.docTipo === DOC_TIPO.CUIT && !isValidCuitChecksum(form.docNro)) blockers.push("El CUIT no es válido");
+    if (form.docTipo === DOC_TIPO.DNI && !/^\d{7,8}$/.test(form.docNro)) blockers.push("El DNI no es válido");
+    if (form.docTipo === DOC_TIPO.CONSUMIDOR_FINAL && form.condicion !== EClientTaxCondition.CONSUMIDOR_FINAL)
+      blockers.push("Sin documento solo se puede facturar a consumidor final");
+    if (form.docTipo !== DOC_TIPO.CONSUMIDOR_FINAL && !form.razonSocial.trim())
+      blockers.push("Falta la razón social / nombre");
+  }
+  if (alcance === "total" && conceptoPropio && !concepto)
+    blockers.push("Escribí el concepto de la factura o destildá «Cambiar el concepto»");
   if (monto <= 0) blockers.push(alcance === "pago" ? "Elegí al menos un pago" : "El monto tiene que ser mayor a cero");
   if (monto > pendiente + 0.009)
     blockers.push(`El monto supera lo pendiente de facturar (${formatearPrecio(pendiente)})`);
@@ -324,6 +443,14 @@ export function EmitirFacturaDialog({ open, onOpenChange, source, doc, client, o
     setEmitting(true);
     setError(null);
     try {
+      if (clientToLink && linkedClientIdRef.current !== clientToLink.id) {
+        const linked = await linkClientToSale(firestore, logEvent, doc.id, clientToLink);
+        if (!linked) {
+          throw new Error("La venta ya tiene otro cliente asignado. Cerrá este cuadro y volvé a abrirlo.");
+        }
+        linkedClientIdRef.current = clientToLink.id;
+        onClientLinked?.(clientToLink);
+      }
       const invoice = await emitirFactura(user, {
         requestId: requestIdRef.current,
         source,
@@ -339,7 +466,7 @@ export function EmitirFacturaDialog({ open, onOpenChange, source, doc, client, o
         alcance,
         ...(alcance === "pago" ? { pagoKeys } : {}),
         ...(alcance === "libre" ? { monto } : {}),
-        ...(alcance !== "total" && descripcion.trim() ? { descripcion: descripcion.trim() } : {}),
+        ...((alcance !== "total" || conceptoPropio) && concepto ? { descripcion: concepto } : {}),
       });
       setEmitted(invoice);
       onEmitted?.(invoice);
@@ -413,13 +540,31 @@ export function EmitirFacturaDialog({ open, onOpenChange, source, doc, client, o
             {/* ¿A quién? */}
             <section className="space-y-3">
               <h4 className="text-sm font-semibold">¿A quién se factura?</h4>
+              {canPick && (
+                <div className="space-y-1.5">
+                  <Label>Cliente</Label>
+                  <ProductAutocomplete
+                    options={clientOptions}
+                    value={pickedClient?.id ?? ""}
+                    onChange={pickClient}
+                    placeholder="Buscar un cliente por nombre o CUIT"
+                  />
+                  <p className="text-xs text-muted-foreground">
+                    {clientToLink
+                      ? `Al emitir, la venta queda vinculada a ${clientToLink.name}.`
+                      : "La venta no tiene cliente. Para Factura A buscalo acá, o elegí «Otro CUIT o DNI» y cargá su CUIT."}
+                  </p>
+                </div>
+              )}
               <Select
                 value={form.optionKey}
                 onValueChange={(key) => {
                   const o = options.find((x) => x.key === key);
                   if (o) {
+                    receptorTouchedRef.current = true;
                     setForm(formFromOption(o));
                     setPadronNote(null);
+                    setPadronError(null);
                     setConfirming(false);
                   }
                 }}
@@ -442,9 +587,9 @@ export function EmitirFacturaDialog({ open, onOpenChange, source, doc, client, o
                   <div className="flex gap-2">
                     <Select
                       value={String(form.docTipo)}
-                      onValueChange={(v) => setForm((p) => ({ ...p, docTipo: Number(v), docNro: "", padron: undefined }))}
+                      onValueChange={(v) => editForm({ docTipo: Number(v), docNro: "", padron: undefined })}
                     >
-                      <SelectTrigger className="w-28 shrink-0">
+                      <SelectTrigger className="w-36 shrink-0">
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
@@ -456,7 +601,7 @@ export function EmitirFacturaDialog({ open, onOpenChange, source, doc, client, o
                     {form.docTipo === DOC_TIPO.CUIT ? (
                       <CuitInput
                         value={form.docNro}
-                        onValueChange={(d) => setForm((p) => ({ ...p, docNro: d, padron: undefined }))}
+                        onValueChange={(d) => editForm({ docNro: d, padron: undefined })}
                       />
                     ) : form.docTipo === DOC_TIPO.DNI ? (
                       <Input
@@ -464,7 +609,7 @@ export function EmitirFacturaDialog({ open, onOpenChange, source, doc, client, o
                         inputMode="numeric"
                         maxLength={8}
                         placeholder="DNI"
-                        onChange={(e) => setForm((p) => ({ ...p, docNro: e.target.value.replace(/\D/g, "") }))}
+                        onChange={(e) => editForm({ docNro: e.target.value.replace(/\D/g, "") })}
                       />
                     ) : (
                       <Input value="Consumidor final" disabled />
@@ -476,6 +621,7 @@ export function EmitirFacturaDialog({ open, onOpenChange, source, doc, client, o
                         cuit={form.docNro}
                         cache={cacheTarget}
                         onResult={(r) => applyPadron(padronSnapshot(r))}
+                        onError={setPadronError}
                       />
                       {autoValidating ? (
                         <span className="text-xs text-muted-foreground flex items-center gap-1">
@@ -486,13 +632,16 @@ export function EmitirFacturaDialog({ open, onOpenChange, source, doc, client, o
                       )}
                     </div>
                   )}
+                  {form.docTipo === DOC_TIPO.CUIT && padronError && !autoValidating && (
+                    <p className="text-xs text-red-700">No se pudo validar en ARCA: {padronError}</p>
+                  )}
                 </div>
                 <div className="space-y-1.5">
                   <Label>Condición frente al IVA</Label>
                   <Select
                     value={form.condicion ?? "none"}
                     onValueChange={(v) =>
-                      setForm((p) => {
+                      editForm((p) => {
                         const condicion = v === "none" ? undefined : (v as EClientTaxCondition);
                         // Consumidor final sin CUIT cargado: lo normal es facturar sin identificar al comprador.
                         const sinIdentificar =
@@ -520,7 +669,7 @@ export function EmitirFacturaDialog({ open, onOpenChange, source, doc, client, o
                   <Label>Razón social / Nombre</Label>
                   <Input
                     value={form.razonSocial}
-                    onChange={(e) => setForm((p) => ({ ...p, razonSocial: e.target.value }))}
+                    onChange={(e) => editForm({ razonSocial: e.target.value })}
                     placeholder={form.docTipo === DOC_TIPO.CONSUMIDOR_FINAL ? "Consumidor Final" : ""}
                   />
                 </div>
@@ -528,7 +677,7 @@ export function EmitirFacturaDialog({ open, onOpenChange, source, doc, client, o
                   <Label>Domicilio</Label>
                   <Input
                     value={form.domicilio}
-                    onChange={(e) => setForm((p) => ({ ...p, domicilio: e.target.value }))}
+                    onChange={(e) => editForm({ domicilio: e.target.value })}
                   />
                 </div>
               </div>
@@ -618,14 +767,60 @@ export function EmitirFacturaDialog({ open, onOpenChange, source, doc, client, o
                 </div>
               )}
 
-              {alcance !== "total" && (
+              {alcance === "total" && (
+                <div className="space-y-2">
+                  <div className="rounded-md border divide-y text-sm max-h-44 overflow-y-auto">
+                    {items.map((it, i) => (
+                      <div key={i} className="flex items-start gap-3 px-3 py-1.5">
+                        <span className="w-8 shrink-0 text-muted-foreground tabular-nums">{it.cantidad}</span>
+                        <span className="flex-1 min-w-0 whitespace-pre-wrap break-words">{it.descripcion}</span>
+                        <span className="shrink-0 tabular-nums">{formatearPrecio(it.subtotal)}</span>
+                      </div>
+                    ))}
+                  </div>
+                  <label className="flex items-center gap-2 text-sm cursor-pointer w-fit">
+                    <Checkbox
+                      checked={conceptoPropio}
+                      onCheckedChange={(c) => {
+                        setConceptoPropio(!!c);
+                        setConfirming(false);
+                      }}
+                    />
+                    Cambiar el concepto
+                  </label>
+                </div>
+              )}
+
+              {(alcance !== "total" || conceptoPropio) && (
                 <div className="space-y-1.5">
-                  <Label>Descripción en la factura</Label>
-                  <Input
+                  <Label>{alcance === "total" ? "Concepto de la factura" : "Descripción en la factura"}</Label>
+                  <Textarea
                     value={descripcion}
-                    onChange={(e) => setDescripcion(e.target.value)}
-                    placeholder={alcance === "saldo" ? `Saldo ${label} N° ${docNumber}` : defaultDesc}
+                    onChange={(e) => {
+                      setDescripcion(e.target.value);
+                      setConfirming(false);
+                    }}
+                    maxLength={MAX_CONCEPTO_LEN}
+                    rows={alcance === "total" ? 3 : 2}
+                    className="min-h-0"
+                    placeholder={
+                      alcance === "total"
+                        ? "Ej.: Banderas y accesorios"
+                        : alcance === "saldo"
+                        ? `Saldo ${label} N° ${docNumber}`
+                        : defaultDesc
+                    }
                   />
+                  <p className="text-xs text-muted-foreground flex justify-between gap-3">
+                    <span>
+                      {alcance === "total"
+                        ? "Reemplaza el detalle de ítems: la factura sale con una sola línea por el total."
+                        : "Si lo dejás vacío se usa el texto sugerido."}
+                    </span>
+                    <span className="shrink-0 tabular-nums">
+                      {descripcion.length}/{MAX_CONCEPTO_LEN}
+                    </span>
+                  </p>
                 </div>
               )}
             </section>
@@ -687,7 +882,7 @@ export function EmitirFacturaDialog({ open, onOpenChange, source, doc, client, o
               </Button>
               <Button
                 onClick={emit}
-                disabled={emitting || blockers.length > 0}
+                disabled={emitting || autoValidating || blockers.length > 0}
                 className={confirming ? "bg-amber-600 hover:bg-amber-700" : ""}
               >
                 {emitting ? (

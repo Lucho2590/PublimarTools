@@ -35,7 +35,10 @@ import { useClients } from "@/hooks/useClients";
 import { useAccounts } from "@/hooks/useAccounts";
 import { useAuditLog } from "@/hooks/useAuditLog";
 import { useAuth } from "@/contexts/AuthContext";
-import { EClientSection } from "@/types/client";
+import { EClientSection, TClient } from "@/types/client";
+import { FacturarVentaPrompt, type TVentaRegistrada } from "@/components/arca/FacturarVentaPrompt";
+import { canEmitArca } from "@/lib/arca/roles";
+import { saleInvoiceStatus } from "@/lib/arca/amounts";
 import {
   usePaymentAccountDefaults,
   getDefaultAccountId,
@@ -107,6 +110,10 @@ export default function PuntoDeVentaPage() {
   );
   const [discountValue, setDiscountValue] = useState(0);
   const [submitting, setSubmitting] = useState(false);
+  // Evita registrar dos veces la misma venta con un doble toque en "Confirmar".
+  const submittingRef = useRef(false);
+  // Venta recién guardada: confirma el registro y pregunta si se factura.
+  const [ventaRegistrada, setVentaRegistrada] = useState<TVentaRegistrada | null>(null);
   const defaultsAppliedRef = useRef(false);
 
   // Cascada: primero el descuento de cada ítem (queda dentro de `subtotal`),
@@ -329,6 +336,8 @@ export default function PuntoDeVentaPage() {
       toast.error("El total es $0, no se puede registrar la venta");
       return;
     }
+    if (submittingRef.current) return;
+    submittingRef.current = true;
     setSubmitting(true);
     try {
       const total = discountedTotal;
@@ -404,7 +413,7 @@ export default function PuntoDeVentaPage() {
         ...clientData,
       };
 
-      const { stockWarning } = await createSale(firestore, logEvent, userRole || "", {
+      const { saleId, stockWarning } = await createSale(firestore, logEvent, userRole || "", {
         saleData,
         items: cart,
         formasPagoValidas,
@@ -415,17 +424,37 @@ export default function PuntoDeVentaPage() {
 
       if (stockWarning) toast.warning(stockWarning);
       else toast.success("Venta registrada con éxito");
+
+      // La venta ya está guardada: recién ahora se puede facturar (ARCA factura
+      // contra el documento). El cuadro lleva su propia copia, así que el POS
+      // queda listo para la venta siguiente.
+      const canInvoice = canEmitArca(userRole) && saleInvoiceStatus(saleData) !== "full";
+      if (canInvoice || stockWarning) {
+        setVentaRegistrada({
+          sale: { ...saleData, id: saleId },
+          client:
+            (selectedClient?.id && (clients as unknown as TClient[]).find((c) => c.id === selectedClient.id)) || null,
+          stockWarning,
+          canInvoice,
+        });
+      }
       resetAll();
     } catch (error) {
       console.error("Error al registrar la venta:", error);
       toast.error("Error al registrar la venta");
     } finally {
+      submittingRef.current = false;
       setSubmitting(false);
     }
   };
 
   return (
     <>
+      <FacturarVentaPrompt
+        venta={ventaRegistrada}
+        clients={clients as unknown as TClient[]}
+        onDone={() => setVentaRegistrada(null)}
+      />
       {/* Header */}
       <header className="flex items-center justify-between border-b bg-white px-4 py-3 shrink-0">
         <div className="flex items-center gap-2">

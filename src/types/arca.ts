@@ -23,7 +23,8 @@ export type TArcaInvoiceStatus = "pending" | "authorized" | "rejected" | "error"
 
 /**
  * Qué parte del documento se factura:
- * - total: el total de la orden/venta, con el detalle de ítems.
+ * - total: el total de la orden/venta, con el detalle de ítems (o una sola
+ *   línea con el concepto que escriba quien factura).
  * - pago: uno o más pagos registrados en la orden.
  * - saldo: lo que falta facturar.
  * - libre: un monto cualquiera (sin superar lo pendiente).

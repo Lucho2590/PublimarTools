@@ -26,12 +26,14 @@ type Props = {
   onResult: (result: TArcaPadronResult) => void;
   /** Guarda el resultado en el cliente (o en su razón social N) desde el servidor. */
   cache?: { clientId: string; razonIndex?: number | null };
+  /** Para mostrar el error en pantalla además del aviso. */
+  onError?: (message: string) => void;
   size?: "sm" | "default";
   className?: string;
 };
 
 /** Consulta el CUIT en el padrón de ARCA y devuelve razón social, domicilio y condición IVA. */
-export function ValidarCuitButton({ cuit, onResult, cache, size = "sm", className }: Props) {
+export function ValidarCuitButton({ cuit, onResult, cache, onError, size = "sm", className }: Props) {
   const { data: user } = useUser();
   const [loading, setLoading] = useState(false);
   const valid = isValidCuitChecksum(cuit);
@@ -55,7 +57,9 @@ export function ValidarCuitButton({ cuit, onResult, cache, size = "sm", classNam
         );
       }
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : "No se pudo consultar ARCA");
+      const message = e instanceof Error ? e.message : "No se pudo consultar ARCA";
+      onError?.(message);
+      toast.error(message);
     } finally {
       setLoading(false);
     }
