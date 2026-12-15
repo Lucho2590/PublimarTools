@@ -35,10 +35,12 @@ import type {
 } from "@/types/arca";
 import {
   DOWN_PAYMENT_KEY,
+  MAX_CONCEPTO_LEN,
   buildSingleItem,
   buildTotalItems,
   invoicedNet,
   listInvoiceablePayments,
+  normalizeConcepto,
   paymentKey,
   round2,
   splitIva,
@@ -634,7 +636,10 @@ function planFactura(
   let monto = 0;
   let items: TArcaItem[];
   let pagoKeys: string[] | undefined;
-  const descripcion = String(input.descripcion || "").trim();
+  const descripcion = normalizeConcepto(input.descripcion);
+  if (descripcion.length > MAX_CONCEPTO_LEN) {
+    throw new ArcaEmitError(`El concepto no puede superar los ${MAX_CONCEPTO_LEN} caracteres`);
+  }
   const defaultDesc = `Pago a cuenta ${label} N° ${docNumber}${lines.length ? ` – ${summarizeLines(lines)}` : ""}`;
 
   switch (input.alcance) {
@@ -644,7 +649,8 @@ function planFactura(
         throw new ArcaEmitError("El documento ya tiene facturas: facturá el saldo pendiente o un monto libre");
       }
       monto = total;
-      items = buildTotalItems(lines, total);
+      // Con un concepto escrito a mano, el detalle de ítems se reemplaza por una sola línea.
+      items = descripcion ? buildSingleItem(descripcion, total) : buildTotalItems(lines, total);
       break;
     case "saldo":
       monto = pending;

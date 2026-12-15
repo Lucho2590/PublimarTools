@@ -20,7 +20,13 @@ import {
 import { SummaryCard } from "@/components/admin/SummaryCard";
 import { TablePagination } from "@/components/admin/TablePagination";
 import collections from "@/lib/collections";
-import { EPaymentMethod, TSale } from "@/types/sale";
+import { EPaymentMethod, ESaleDepartment, TSale } from "@/types/sale";
+import { EClientSection, TClient } from "@/types/client";
+import { useClients } from "@/hooks/useClients";
+import { useAuth } from "@/contexts/AuthContext";
+import { EmitirFacturaDialog } from "@/components/arca/EmitirFacturaDialog";
+import { canEmitArca } from "@/lib/arca/roles";
+import { pendingToInvoice, saleInvoiceStatus } from "@/lib/arca/amounts";
 import { formatearPrecio, redondearADecena } from "@/lib/utils";
 // import { NuevaVentaModal } from "./modalVentas/newSaleModal";
 import { SaleDetailsModal } from "./modalVentas/saleDetailsModal";
@@ -55,7 +61,13 @@ export default function VentasPage() {
   // const [showNewSaleModal, setShowNewSaleModal] = useState(false);
   const [showSaleDetailsModal, setShowSaleDetailsModal] = useState(false);
   const [selectedVentaId, setSelectedVentaId] = useState<string | null>(null);
+  // Venta que se está facturando desde la lista (las que quedaron para "facturar luego").
+  const [facturarSaleId, setFacturarSaleId] = useState<string | null>(null);
   const firestore = useFirestore();
+  const { userRole } = useAuth();
+  const puedeFacturar = canEmitArca(userRole);
+  // Misma consulta que usa el detalle de venta (siempre montado): no suma lecturas.
+  const { clients } = useClients({ section: EClientSection.BANDERAS });
 
   // Función para normalizar texto (quitar acentos y convertir a minúsculas)
   const normalizeText = (text: string) => {
@@ -147,10 +159,12 @@ export default function VentasPage() {
       const matchesPaymentMethod =
         selectedPaymentMethod === "all" ||
         typedSale.paymentMethod === selectedPaymentMethod;
+      // Mismo criterio que la etiqueta de la fila: "no facturada" = sin ninguna factura.
+      const sinFactura = saleInvoiceStatus(typedSale) === "none";
       const matchesInvoiced =
         selectedInvoiced === "all" ||
-        (selectedInvoiced === "yes" && typedSale.isInvoiced) ||
-        (selectedInvoiced === "no" && !typedSale.isInvoiced);
+        (selectedInvoiced === "yes" && !sinFactura) ||
+        (selectedInvoiced === "no" && sinFactura);
 
       // Filtro de banco solo si es transferencia
       const matchesBank =
@@ -210,12 +224,30 @@ export default function VentasPage() {
     let sinFacturar = 0;
     for (const s of list) {
       const amount = Number(s.finalTotal ?? s.total) || 0;
-      const invoiced = s.isInvoiced || (s.facturas && s.facturas.length > 0);
-      if (invoiced) facturado += amount;
-      else sinFacturar += amount;
+      const status = saleInvoiceStatus(s);
+      // Una venta facturada en parte reparte su total entre las dos columnas.
+      const pendiente =
+        status === "none" ? amount : status === "partial" ? pendingToInvoice(amount, s.facturas) : 0;
+      facturado += amount - pendiente;
+      sinFacturar += pendiente;
     }
     return { count: list.length, facturado, sinFacturar };
   }, [filteredSales]);
+
+  // Venta en vivo: al autorizarse la factura, el diálogo ve el documento actualizado.
+  const facturarSale = useMemo(
+    () =>
+      (facturarSaleId && (sales as unknown as (TSale & { id: string })[] | undefined)?.find((s) => s.id === facturarSaleId)) ||
+      null,
+    [sales, facturarSaleId],
+  );
+  const facturarClient = useMemo(() => {
+    if (!facturarSale) return null;
+    const legacy = facturarSale.client as unknown;
+    const clientId =
+      facturarSale.clientId || (typeof legacy === "string" ? legacy : (legacy as { id?: string } | undefined)?.id);
+    return (clientId && (clients as unknown as TClient[])?.find((c) => c.id === clientId)) || null;
+  }, [facturarSale, clients]);
 
   // Paginación
   const indexOfLastItem = currentPage * itemsPerPage;
@@ -432,6 +464,17 @@ export default function VentasPage() {
         />
       </div>
 
+
+      {facturarSale && (
+        <EmitirFacturaDialog
+          open
+          onOpenChange={(open) => !open && setFacturarSaleId(null)}
+          source="sale"
+          doc={facturarSale}
+          client={facturarClient}
+          clients={clients as unknown as TClient[]}
+        />
+      )}
 
       <SaleDetailsModal
         open={showSaleDetailsModal}
@@ -673,9 +716,13 @@ export default function VentasPage() {
                 {currentItems.map((sale) => {
                   const typedSale = sale as unknown as TSale;
                   const saleItems = typedSale.items ?? [];
-                  const invoiced =
-                    typedSale.isInvoiced ||
-                    (typedSale.facturas && typedSale.facturas.length > 0);
+                  const invoiceStatus = saleInvoiceStatus(typedSale);
+                  // ARCA factura solo Banderas; lo demás se ve pero no se factura desde acá.
+                  const showFacturar =
+                    puedeFacturar &&
+                    invoiceStatus !== "full" &&
+                    typedSale.department !== ESaleDepartment.VIA_PUBLICA &&
+                    !!typedSale.id;
                   const returnBadge = (() => {
                     if (!typedSale.returns || typedSale.returns.length === 0)
                       return null;
@@ -736,13 +783,38 @@ export default function VentasPage() {
                       {/* Facturación */}
                       <span
                         className={`hidden sm:inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-medium shrink-0 ${
-                          invoiced
+                          invoiceStatus === "full"
                             ? "bg-green-100 text-green-800"
-                            : "bg-slate-100 text-slate-500"
+                            : invoiceStatus === "partial"
+                              ? "bg-amber-100 text-amber-800"
+                              : "bg-slate-100 text-slate-500"
                         }`}
                       >
-                        {invoiced ? "Facturada" : "Sin factura"}
+                        {invoiceStatus === "full"
+                          ? "Facturada"
+                          : invoiceStatus === "partial"
+                            ? "Facturada en parte"
+                            : "Sin factura"}
                       </span>
+
+                      {showFacturar && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="h-7 px-2 text-xs shrink-0"
+                          title={invoiceStatus === "partial" ? "Facturar lo pendiente en ARCA" : "Facturar en ARCA"}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setFacturarSaleId(typedSale.id!);
+                          }}
+                        >
+                          <FileText className="h-3.5 w-3.5 sm:mr-1" />
+                          <span className="hidden sm:inline">
+                            {invoiceStatus === "partial" ? "Facturar saldo" : "Facturar"}
+                          </span>
+                        </Button>
+                      )}
 
                       {/* Total */}
                       <div className="text-right shrink-0 w-32">

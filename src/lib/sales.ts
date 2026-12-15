@@ -3,6 +3,7 @@ import {
   collection,
   addDoc,
   doc,
+  getDoc,
   updateDoc,
   increment,
   serverTimestamp,
@@ -10,6 +11,7 @@ import {
 import collections from "@/lib/collections";
 import { TProduct, TProductVariant } from "@/types/product";
 import { TSaleFormaPago } from "@/types/sale";
+import { TClient } from "@/types/client";
 import { TAccount } from "@/types/account";
 import { registerAccountMovement } from "@/lib/accountMovements";
 import { EMovementType } from "@/types/accountMovement";
@@ -19,6 +21,7 @@ import { variantDiscountsStock } from "@/lib/stock";
 import {
   buildChanges,
   describeSaleCreate,
+  describeSaleUpdate,
   describeStockChange,
   generateCorrelationId,
   TAuditInput,
@@ -356,4 +359,53 @@ export async function createSale(
   });
 
   return { saleId: saleDocRef.id, stockWarning };
+}
+
+/** Campos de cliente que guarda una venta, tomados de la ficha. */
+export function saleClientFields(client: TClient): Record<string, any> {
+  const fields: Record<string, any> = { clientId: client.id, clientName: client.name };
+  const contactName = client.contacts?.[0]?.name;
+  if (contactName) fields.contact = { name: contactName };
+  if (client.address) fields.direccion = client.address;
+  if (client.email) fields.email = client.email;
+  if (client.phone) fields.telefono = client.phone;
+  if (client.cuit) fields.cuit = client.cuit;
+  return fields;
+}
+
+/**
+ * Vincula un cliente a una venta que se cargó sin cliente (al facturarla se
+ * eligió a quién). Escribe solo los campos del cliente: no toca `facturas`,
+ * que las escribe el servidor al autorizar el comprobante.
+ *
+ * Devuelve false, sin escribir, si la venta ya tenía otro cliente.
+ */
+export async function linkClientToSale(
+  firestore: Firestore,
+  logEvent: LogEventFn,
+  saleId: string,
+  client: TClient,
+): Promise<boolean> {
+  const saleRef = doc(firestore, collections.SALES, saleId);
+  const snap = await getDoc(saleRef);
+  if (!snap.exists()) throw new Error("No se encontró la venta para vincular el cliente");
+  const before = snap.data() as Record<string, any>;
+  if (before.clientId === client.id) return true;
+  if (before.clientId) return false;
+
+  const fields = saleClientFields(client);
+  await updateDoc(saleRef, { ...fields, updatedAt: serverTimestamp() });
+
+  const saleNumber = String(before.number ?? saleId);
+  const watched = Object.keys(fields);
+  await logEvent({
+    section: EAuditSection.BANDERAS_VENTAS,
+    entityType: EAuditEntityType.SALE,
+    entityId: saleId,
+    entityLabel: saleNumber,
+    action: EAuditAction.UPDATE,
+    description: describeSaleUpdate(saleNumber, ["cliente"]),
+    changes: buildChanges(before, { ...before, ...fields }, watched),
+  });
+  return true;
 }

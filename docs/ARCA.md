@@ -3,7 +3,8 @@
 La app emite **Factura A, Factura B, Nota de Crédito A y Nota de Crédito B** (y **Factura / Nota de Crédito M** si ARCA no habilitó al emisor para clase A) contra el web service de ARCA (WSFEv1) con un único emisor: el CUIT de Banderas. Además valida CUITs contra el **padrón de ARCA** (constancia de inscripción).
 
 - Configuración: **Administración → Facturación ARCA** (`/publimar/administracion/arca`, solo admin).
-- Emisión: botón **Facturar en ARCA** en el detalle de una orden o de una venta de Banderas.
+- Emisión: botón **Facturar en ARCA** en el detalle de una orden o de una venta de Banderas, botón **Facturar** en cada venta sin facturar de la lista de ventas, y al **terminar una venta nueva** (Nueva Venta del panel y Punto de Venta): la venta se guarda y recién ahí se pregunta **Facturar ahora / Facturar luego** (`FacturarVentaPrompt`). ARCA factura contra el documento guardado, por eso nunca se factura antes de registrar la venta. "Facturar luego" no marca nada: la venta queda sin factura y se factura desde la lista.
+- Quién: emiten los roles superuser, admin y banderas (`src/lib/arca/roles.ts`); a los demás no se les ofrece.
 - Código: `src/lib/arca/` (servidor en `src/lib/arca/server/`), rutas en `src/app/api/arca/`, componentes en `src/components/arca/`.
 
 ## 1. Trámite en ARCA (titular del CUIT o contador)
@@ -47,7 +48,7 @@ Homologación y producción usan certificados distintos: uno cruzado falla con `
 
 ## 3. Cómo factura la app
 
-- **A quién**: por defecto se usan los datos del documento (CUIT y dirección de la orden/venta) o la ficha del cliente. También se puede elegir una de las **otras razones sociales** del cliente o cargar **otro CUIT**. Si el CUIT no se validó en ARCA en los últimos 30 días, se consulta solo.
+- **A quién**: por defecto se usan los datos del documento (CUIT y dirección de la orden/venta) o la ficha del cliente. También se puede elegir una de las **otras razones sociales** del cliente, **Consumidor final · Factura B** (sin identificar) o cargar **otro CUIT o DNI**. Si la venta no tiene cliente ni CUIT, arranca en consumidor final; para Factura A se **busca el cliente** en el mismo cuadro (o se tipea el CUIT) y, al emitir, el cliente elegido queda **vinculado a la venta** (`linkClientToSale`). Si el CUIT no se validó en ARCA en los últimos 30 días, se consulta solo.
 - **Letra**: sale de la condición frente al IVA del receptor.
 
   | Condición | Comprobante | CondicionIVAReceptorId | Leyenda en el PDF |
@@ -59,7 +60,7 @@ Homologación y producción usan certificados distintos: uno cruzado falla con `
   | Consumidor Final | B | 5 | Transparencia Fiscal |
 
   **Factura M**: si ARCA rechaza una Factura A con el error 10000 (el CUIT no está habilitado para clase A), la app la reintenta como Factura M (tipo 51, con la leyenda "OPERACIÓN SUJETA A RETENCIÓN") y lo recuerda en el emisor: las siguientes salen M directamente. Cuando ARCA habilite la clase A, se vuelve desde el aviso de la pantalla de configuración. El receptor no puede tener el mismo CUIT que el emisor.
-- **Cuánto**: un **pago registrado** de la orden (queda marcado como facturado y no se puede volver a facturar ni editar), **lo pendiente**, **el total con detalle de ítems** (solo si no hay nada facturado) o un **monto libre**. Nunca más que lo pendiente: total − facturado + notas de crédito.
+- **Cuánto**: un **pago registrado** de la orden (queda marcado como facturado y no se puede volver a facturar ni editar), **lo pendiente**, **el total con detalle de ítems** (solo si no hay nada facturado) o un **monto libre**. En el total, el detalle son los ítems de la venta; con **Cambiar el concepto** se reemplaza por una sola línea (cantidad 1, por el total) con el texto que escriba quien factura, hasta 1000 caracteres. El mismo cuadro de texto define la descripción en los otros alcances. Nunca más que lo pendiente: total − facturado + notas de crédito.
 - Los montos se toman con **IVA incluido (21%)**; el neto y el IVA se calculan para que cierren al centavo.
 - **Notas de crédito**: desde cada factura ARCA (botón ↶). Una factura no se anula: se emite una NC que la referencia (`CbtesAsoc`), del tipo que le corresponde (A → 3, B → 8, M → 53) y en el mismo punto de venta. Anular toda la factura libera los pagos que incluía para volver a facturarlos. También se puede acreditar un monto parcial. Una NC en curso bloquea emitir otra sobre la misma factura; solo una NC ya autorizada cuenta como factura anulada.
 - La factura emitida se agrega a la orden **y** a la venta vinculada.

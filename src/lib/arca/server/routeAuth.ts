@@ -7,10 +7,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getFirestoreAdmin, verifyAuthToken } from "@/lib/apiAuth";
 import collections from "@/lib/collections";
 import { EUserRole } from "@/types/user";
-
-const STAFF_ROLES = [EUserRole.SUPERUSER, EUserRole.ADMIN, EUserRole.BANDERAS];
-const ADMIN_ROLES = [EUserRole.SUPERUSER, EUserRole.ADMIN];
-const PADRON_ROLES = [...STAFF_ROLES, EUserRole.VIA_PUBLICA];
+import { ARCA_ADMIN_ROLES, ARCA_PADRON_ROLES, ARCA_STAFF_ROLES } from "@/lib/arca/roles";
 
 export type TArcaAuth = { uid: string; role: EUserRole };
 
@@ -24,7 +21,7 @@ export async function requireArcaUser(
   }
   const snap = await getFirestoreAdmin().collection(collections.USERS).doc(auth.uid).get();
   const role = snap.data()?.role as EUserRole | undefined;
-  const allowed = level === "admin" ? ADMIN_ROLES : level === "padron" ? PADRON_ROLES : STAFF_ROLES;
+  const allowed = level === "admin" ? ARCA_ADMIN_ROLES : level === "padron" ? ARCA_PADRON_ROLES : ARCA_STAFF_ROLES;
   if (!role || !allowed.includes(role)) {
     return NextResponse.json({ error: "No tenés permisos para esta acción" }, { status: 403 });
   }

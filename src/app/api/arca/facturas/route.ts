@@ -1,5 +1,7 @@
 // Emisión de Factura A/B desde una orden o venta de Banderas.
 //   POST { requestId, source: "order"|"sale", sourceId, receptor, alcance, pagoKeys?, monto?, descripcion? }
+// `descripcion` es el concepto escrito a mano: con alcance "total" reemplaza el
+// detalle de ítems por una sola línea.
 
 import { NextRequest, NextResponse } from "next/server";
 import { assertAuthorized, emitFactura } from "@/lib/arca/server/emit";
