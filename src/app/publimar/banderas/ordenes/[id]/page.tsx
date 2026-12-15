@@ -93,7 +93,7 @@ import { useAuth } from "@/contexts/AuthContext";
 import { isAdminOrAbove } from "@/lib/permissions";
 import { EmitirFacturaDialog } from "@/components/arca/EmitirFacturaDialog";
 import { invoicedNet, pendingToInvoice } from "@/lib/arca/amounts";
-import { ArcaBadge, ArcaFacturaActions } from "@/components/arca/ArcaFacturaActions";
+import { ArcaBadge, ArcaFacturaActions, ArcaFacturaLink } from "@/components/arca/ArcaFacturaActions";
 
 export default function OrderDetailsPage({
   params,
@@ -2674,9 +2674,9 @@ export default function OrderDetailsPage({
                       <TableHeader>
                         <TableRow>
                           <TableHead>Fecha</TableHead>
-                          <TableHead>Tipo</TableHead>
                           <TableHead>Monto</TableHead>
                           <TableHead>Método</TableHead>
+                          <TableHead>Factura</TableHead>
                           <TableHead>Notas</TableHead>
                           {canEditPayments && (
                             <TableHead className="text-right">Acciones</TableHead>
@@ -2704,13 +2704,13 @@ export default function OrderDetailsPage({
                               canEditPayments && historyIndex >= 0 && !arcaInvoiceId;
                             return (
                             <TableRow key={index}>
-                              <TableCell className="text-sm">
-                                {formatDate(payment.date == undefined ? order.createdAt : payment.date)}
-                                {/* {!payment.date ? formatDate(payment.date) : formatDate(order.createdAt)} */}
-                              </TableCell>
-                              <TableCell>
+                              {/* El tipo va debajo de la fecha para dejarle una columna propia a la factura. */}
+                              <TableCell className="text-sm whitespace-nowrap">
+                                <div>
+                                  {formatDate(payment.date == undefined ? order.createdAt : payment.date)}
+                                </div>
                                 <span
-                                  className={`inline-flex items-center px-2 py-1 rounded-full text-xs font-medium ${
+                                  className={`mt-1 inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium ${
                                     payment.type === "seña"
                                       ? "bg-blue-100 text-blue-700"
                                       : "bg-green-100 text-green-700"
@@ -2718,16 +2718,8 @@ export default function OrderDetailsPage({
                                 >
                                   {payment.type === "seña" ? "Seña" : "Parcial"}
                                 </span>
-                                {arcaInvoiceId && (
-                                  <span
-                                    className="ml-1.5 inline-flex items-center px-2 py-1 rounded-full text-xs font-medium bg-emerald-100 text-emerald-800"
-                                    title="Pago facturado en ARCA"
-                                  >
-                                    Facturado{arcaFactura ? ` ${arcaFactura.numero}` : ""}
-                                  </span>
-                                )}
                               </TableCell>
-                              <TableCell className="font-medium">
+                              <TableCell className="font-medium whitespace-nowrap">
                                 {formatearPrecio(payment.amount)}
                               </TableCell>
                               <TableCell className="text-sm">
@@ -2746,6 +2738,26 @@ export default function OrderDetailsPage({
                                   : payment.method === EPaymentMethod.CREDIT_NOTE
                                   ? "Nota de crédito"
                                   : "Otro"}
+                              </TableCell>
+                              <TableCell>
+                                {arcaFactura ? (
+                                  <ArcaFacturaLink factura={arcaFactura} />
+                                ) : arcaInvoiceId ? (
+                                  <span
+                                    className="text-xs font-medium text-emerald-700"
+                                    title="Pago facturado en ARCA"
+                                  >
+                                    Facturado
+                                  </span>
+                                ) : payment.type === "credit_note" ||
+                                  payment.method === EPaymentMethod.CREDIT_NOTE ? (
+                                  // Una nota de crédito interna no es un cobro: no se factura.
+                                  <span className="text-xs text-gray-400">—</span>
+                                ) : (
+                                  <span className="text-xs text-gray-400 whitespace-nowrap">
+                                    Sin facturar
+                                  </span>
+                                )}
                               </TableCell>
                               <TableCell className="text-sm text-gray-600">
                                 {payment.notes || "-"}
