@@ -92,6 +92,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { DialogFooter } from "@/components/ui/dialog";
 import { useClients } from "@/hooks/useClients";
 import { EClientSection, TClient } from "@/types/client";
+import { saleInvoiceStatus } from "@/lib/arca/amounts";
 import { SaleClientInfo } from "./SaleClientInfo";
 import { useAuditLog } from "@/hooks/useAuditLog";
 import {
@@ -2215,17 +2216,24 @@ export function SaleDetailsModal({
                     <div className="border-t pt-4 space-y-4 mb-4">
                       <div className="flex items-center justify-between">
                         <h4 className="font-medium">Facturas</h4>
-                        {/* Se factura fuera del modo edición: guardar la venta pisaría las facturas recién emitidas. */}
+                        {/* Se factura fuera del modo edición: guardar la venta pisaría las facturas recién emitidas.
+                            Con el total ya facturado no queda nada por emitir: no se ofrece. */}
                         {!isEditing && typedSale?.id && (
-                          <Button
-                            type="button"
-                            onClick={() => setShowArcaDialog(true)}
-                            className="bg-blue-600 hover:bg-blue-700"
-                            size="sm"
-                          >
-                            <FileText className="h-4 w-4 mr-2" />
-                            Facturar en ARCA
-                          </Button>
+                          saleInvoiceStatus(typedSale) === "full" ? (
+                            <span className="inline-flex items-center rounded-full bg-green-100 px-2.5 py-0.5 text-xs font-medium text-green-800">
+                              Facturada por el total
+                            </span>
+                          ) : (
+                            <Button
+                              type="button"
+                              onClick={() => setShowArcaDialog(true)}
+                              className="bg-blue-600 hover:bg-blue-700"
+                              size="sm"
+                            >
+                              <FileText className="h-4 w-4 mr-2" />
+                              {saleInvoiceStatus(typedSale) === "partial" ? "Facturar saldo en ARCA" : "Facturar en ARCA"}
+                            </Button>
+                          )
                         )}
                         {isEditing && (
                           <Button
