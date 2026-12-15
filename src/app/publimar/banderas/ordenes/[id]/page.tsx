@@ -92,6 +92,7 @@ import {
 import { useAuth } from "@/contexts/AuthContext";
 import { isAdminOrAbove } from "@/lib/permissions";
 import { EmitirFacturaDialog } from "@/components/arca/EmitirFacturaDialog";
+import { invoicedNet, pendingToInvoice } from "@/lib/arca/amounts";
 import { ArcaBadge, ArcaFacturaActions } from "@/components/arca/ArcaFacturaActions";
 
 export default function OrderDetailsPage({
@@ -190,6 +191,11 @@ export default function OrderDetailsPage({
   const [showAddFactura, setShowAddFactura] = useState(false);
   const [editingFacturaId, setEditingFacturaId] = useState<string | null>(null);
   const [showArcaDialog, setShowArcaDialog] = useState(false);
+  // Mismo cálculo que el diálogo de factura: con el total facturado no queda nada por emitir.
+  const ordenFacturadaPorElTotal =
+    !!order &&
+    invoicedNet((order as any).facturas) > 0.009 &&
+    pendingToInvoice(Number((order as any).total) || 0, (order as any).facturas) <= 0.009;
 
   // Estados para el formulario de nueva factura
   const [newFacturaTipo, setNewFacturaTipo] = useState("");
@@ -2381,16 +2387,23 @@ export default function OrderDetailsPage({
                         <Plus className="h-4 w-4 mr-2" />
                         Cargar manual
                       </Button>
-                      <Button
-                        type="button"
-                        onClick={() => setShowArcaDialog(true)}
-                        className="bg-blue-600 hover:bg-blue-700"
-                        size="sm"
-                        disabled={!order}
-                      >
-                        <FileText className="h-4 w-4 mr-2" />
-                        Facturar en ARCA
-                      </Button>
+                      {/* Con el total ya facturado no queda nada por emitir: no se ofrece. */}
+                      {ordenFacturadaPorElTotal ? (
+                        <span className="inline-flex items-center rounded-full bg-green-100 px-2.5 py-0.5 text-xs font-medium text-green-800">
+                          Facturada por el total
+                        </span>
+                      ) : (
+                        <Button
+                          type="button"
+                          onClick={() => setShowArcaDialog(true)}
+                          className="bg-blue-600 hover:bg-blue-700"
+                          size="sm"
+                          disabled={!order}
+                        >
+                          <FileText className="h-4 w-4 mr-2" />
+                          Facturar en ARCA
+                        </Button>
+                      )}
                     </div>
                   </div>
 
