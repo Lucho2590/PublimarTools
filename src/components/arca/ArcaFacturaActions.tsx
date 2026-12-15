@@ -38,6 +38,46 @@ export function ArcaBadge({ factura }: { factura: TFactura }) {
   );
 }
 
+/**
+ * Número de una factura ARCA en una sola línea, para celdas de tabla. Al
+ * tocarlo descarga el PDF. La letra va sin la palabra "Factura": la da el
+ * encabezado de la columna.
+ */
+export function ArcaFacturaLink({ factura, className }: { factura: TFactura; className?: string }) {
+  const { data: user } = useUser();
+  const [loading, setLoading] = useState(false);
+  if (!factura.arcaInvoiceId) return null;
+  const letra = String(factura.tipo || "").replace(/^factura\s+/i, "");
+
+  const pdf = async () => {
+    setLoading(true);
+    try {
+      const inv = await getComprobante(user, factura.arcaInvoiceId!);
+      await downloadArcaInvoicePdf(inv);
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "No se pudo generar el PDF");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <button
+      type="button"
+      onClick={pdf}
+      disabled={loading}
+      title={`${factura.tipo} ${factura.numero} · Descargar PDF`}
+      className={cn(
+        "inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-emerald-200 bg-emerald-50 px-2 py-1 text-xs font-medium tabular-nums text-emerald-800 transition-colors hover:bg-emerald-100 disabled:opacity-60",
+        className,
+      )}
+    >
+      {loading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <FileDown className="h-3.5 w-3.5" />}
+      {letra} {factura.numero}
+    </button>
+  );
+}
+
 /** Descargar PDF + emitir nota de crédito para una factura ARCA. */
 export function ArcaFacturaActions({ factura, className }: { factura: TFactura; className?: string }) {
   const { data: user } = useUser();
