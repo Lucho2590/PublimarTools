@@ -1935,6 +1935,14 @@ export function SaleDetailsModal({
     return categories[categoryId]?.name || "Sin categoría";
   };
 
+  // A quién se le manda la factura por WhatsApp: lo cargado en la venta y, si
+  // falta, el cliente vinculado.
+  const saleClient = clients?.find((c: any) => c.id === typedSale?.clientId);
+  const facturaContacto = {
+    name: contactName || saleClient?.contacts?.[0]?.name || clientName || saleClient?.name,
+    phone: clientPhone || saleClient?.phone || saleClient?.contacts?.[0]?.phone,
+  };
+
   if (!saleId) {
     return null;
   }
@@ -2268,7 +2276,7 @@ export function SaleDetailsModal({
                                 </p>
                               </div>
                               {factura.arcaInvoiceId && !isEditing && (
-                                <ArcaFacturaActions factura={factura} />
+                                <ArcaFacturaActions factura={factura} contacto={facturaContacto} />
                               )}
                               {isEditing && !factura.arcaInvoiceId && (
                                 <div className="flex gap-1">
