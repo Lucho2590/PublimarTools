@@ -15,7 +15,6 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
-import { ProductAutocomplete, type AutocompleteOption } from "@/components/ui/product-autocomplete";
 import { Label } from "@/components/ui/label";
 import { MoneyInput } from "@/components/ui/money-input";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -30,6 +29,8 @@ import { CuitInput } from "@/components/cuit-input";
 import { ArcaPadronBadge, ValidarCuitButton, padronSnapshot } from "./ValidarCuitButton";
 import { ArcaApiError, consultarPadron, emitirFactura, newRequestId } from "@/lib/arca/api";
 import { ArcaObservaciones } from "./ArcaObservaciones";
+import { ClientPickerDialog } from "@/components/clients/ClientPickerDialog";
+import { SelectedClientCard } from "@/components/clients/SelectedClientCard";
 import {
   MAX_CONCEPTO_LEN,
   buildSingleItem,
@@ -53,10 +54,9 @@ import { cleanCuit, formatCuit, isValidCuitChecksum } from "@/lib/cuit";
 import { taxConditionOptions } from "@/lib/taxCondition";
 import { cn, formatDate, formatearPrecio } from "@/lib/utils";
 import { PAYMENT_METHOD_LABELS, EPaymentMethod } from "@/types/sale";
-import { EClientStatus, EClientTaxCondition, TClient } from "@/types/client";
+import { EClientTaxCondition, TClient } from "@/types/client";
 import { useAuditLog } from "@/hooks/useAuditLog";
 import { linkClientToSale } from "@/lib/sales";
-import { isDeleted } from "@/lib/softDelete";
 import type {
   TArcaAlcance,
   TArcaInvoice,
@@ -231,6 +231,7 @@ export function EmitirFacturaDialog({
   const { logEvent } = useAuditLog();
   // Cliente elegido con el buscador (solo ventas sin cliente).
   const [pickedClient, setPickedClient] = useState<TClient | null>(null);
+  const [clientPickerOpen, setClientPickerOpen] = useState(false);
   const effectiveClient = pickedClient ?? client ?? null;
   const options = useMemo(() => buildReceptorOptions(doc, effectiveClient), [doc, effectiveClient]);
   const [form, setForm] = useState<TForm>(() => formFromOption(options[0]));
@@ -271,6 +272,7 @@ export function EmitirFacturaDialog({
   useEffect(() => {
     if (!open) return;
     setPickedClient(null);
+    setClientPickerOpen(false);
     setCanPick(source === "sale" && !!clients && saleHasNoClient(doc, client));
     receptorTouchedRef.current = false;
     linkedClientIdRef.current = null;
@@ -365,23 +367,7 @@ export function EmitirFacturaDialog({
       ? pickedClient
       : null;
 
-  const clientOptions = useMemo<AutocompleteOption[]>(
-    () =>
-      canPick
-        ? (clients || [])
-            .filter((c) => !isDeleted(c) && c.status !== EClientStatus.INACTIVE)
-            .map((c) => ({
-              id: c.id,
-              label: c.businessName && c.businessName !== c.name ? `${c.name} · ${c.businessName}` : c.name,
-              sublabel: c.cuit ? formatCuit(cleanCuit(c.cuit)) : undefined,
-            }))
-            .sort((a, b) => a.label.localeCompare(b.label, "es"))
-        : [],
-    [canPick, clients],
-  );
-
-  const pickClient = (id: string) => {
-    const picked = (clients || []).find((c) => c.id === id) ?? null;
+  const pickClient = (picked: TClient | null) => {
     receptorTouchedRef.current = true;
     setPickedClient(picked);
     const next = buildReceptorOptions(doc, picked);
@@ -577,16 +563,23 @@ export function EmitirFacturaDialog({
               {canPick && (
                 <div className="space-y-1.5">
                   <Label>Cliente</Label>
-                  <ProductAutocomplete
-                    options={clientOptions}
-                    value={pickedClient?.id ?? ""}
-                    onChange={pickClient}
-                    placeholder="Buscar un cliente por nombre o CUIT"
+                  <SelectedClientCard
+                    client={pickedClient}
+                    onOpen={() => setClientPickerOpen(true)}
+                    onClear={() => pickClient(null)}
+                    disabled={emitting}
+                    className={pickedClient ? "rounded-lg border px-3 py-2" : undefined}
+                  />
+                  <ClientPickerDialog
+                    open={clientPickerOpen}
+                    onOpenChange={setClientPickerOpen}
+                    clients={clients || []}
+                    onSelect={pickClient}
                   />
                   <p className="text-xs text-muted-foreground">
                     {clientToLink
                       ? `Al emitir, la venta queda vinculada a ${clientToLink.name}.`
-                      : "La venta no tiene cliente. Para Factura A buscalo acá, o elegí «Otro CUIT o DNI» y cargá su CUIT."}
+                      : "La venta no tiene cliente. Para Factura A buscalo o crealo acá, o elegí «Otro CUIT o DNI» y cargá su CUIT."}
                   </p>
                 </div>
               )}
