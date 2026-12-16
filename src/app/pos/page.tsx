@@ -43,7 +43,7 @@ import {
   usePaymentAccountDefaults,
   getDefaultAccountId,
 } from "@/hooks/usePaymentAccountDefaults";
-import { createSale, saleClientFields } from "@/lib/sales";
+import { createSale, newSaleId, saleClientFields } from "@/lib/sales";
 import { variantDiscountsStock } from "@/lib/stock";
 import { formatearPrecio, redondearTotal } from "@/lib/utils";
 import {
@@ -346,6 +346,7 @@ export default function PuntoDeVentaPage() {
       allAccounts,
       clienteInput: saleData.clientName,
       total: venta.total,
+      saleId: venta.saleId,
     });
     if (stockWarning) toast.warning(stockWarning);
     else toast.success("Venta registrada con éxito");
@@ -444,6 +445,7 @@ export default function PuntoDeVentaPage() {
       const venta: TVentaPendiente = {
         sale: saleData,
         client: clientFicha,
+        saleId: newSaleId(firestore),
         items: cart,
         formasPagoValidas,
         total,

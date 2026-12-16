@@ -1,9 +1,9 @@
 import {
   Firestore,
   collection,
-  addDoc,
   doc,
   getDoc,
+  setDoc,
   updateDoc,
   increment,
   serverTimestamp,
@@ -122,6 +122,12 @@ export interface CreateSaleInput {
   clienteInput?: string;
   /** Total de la venta (para la descripción de auditoría). */
   total: number;
+  /**
+   * Id para el documento de la venta. Conviene generarlo una vez por venta
+   * (`newSaleId`) y reusarlo si se reintenta: así un reintento escribe sobre
+   * la misma venta en vez de crear otra.
+   */
+  saleId?: string;
 }
 
 export interface CreateSaleResult {
@@ -158,8 +164,15 @@ export async function createSale(
   const { saleData, items, formasPagoValidas, allAccounts, clienteInput, total } =
     input;
 
+  // setDoc y no addDoc: addDoc exige que el documento no exista, y si la
+  // conexión se corta después de que el servidor lo guardó, el SDK reenvía la
+  // escritura y falla con "Document already exists" aunque la venta quedó
+  // guardada. setDoc sobre un id fijo es idempotente.
   const salesCollection = collection(firestore, collections.SALES);
-  const saleDocRef = await addDoc(salesCollection, {
+  const saleDocRef = input.saleId
+    ? doc(salesCollection, input.saleId)
+    : doc(salesCollection);
+  await setDoc(saleDocRef, {
     ...saleData,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
@@ -322,43 +335,54 @@ export async function createSale(
       )}). Ajustalo a mano desde Productos.`
     : undefined;
 
-  await logEvent({
-    section: EAuditSection.BANDERAS_VENTAS,
-    entityType: EAuditEntityType.SALE,
-    entityId: saleDocRef.id,
-    entityLabel: saleNumber,
-    action: EAuditAction.CREATE,
-    description: describeSaleCreate(saleNumber, total),
-    changes: buildChanges(null, saleData, [
-      "number",
-      "clientId",
-      "clientName",
-      "total",
-      "subtotal",
-      "paymentMethod",
-      "bank",
-      "isInvoiced",
-      "invoiceNumber",
-      "discountPercentage",
-      "applyIVA",
-    ]),
-    metadata: {
-      total,
-      paymentMethod: saleData.paymentMethod,
-      formasPago: formasPagoValidas,
-      itemsCount: items.length,
-      stockDeltas: stockEventPayloads.map((p) => ({
-        productId: p.productId,
-        variantId: p.variantId,
-        productName: p.productName,
-        variantName: p.variantName,
-        delta: p.delta,
-      })),
-    },
-    correlationId,
-  });
+  // Best-effort: la venta, los movimientos y el stock ya están escritos. Si
+  // esto tirara, el llamador reintentaría y duplicaría movimientos y stock.
+  try {
+    await logEvent({
+      section: EAuditSection.BANDERAS_VENTAS,
+      entityType: EAuditEntityType.SALE,
+      entityId: saleDocRef.id,
+      entityLabel: saleNumber,
+      action: EAuditAction.CREATE,
+      description: describeSaleCreate(saleNumber, total),
+      changes: buildChanges(null, saleData, [
+        "number",
+        "clientId",
+        "clientName",
+        "total",
+        "subtotal",
+        "paymentMethod",
+        "bank",
+        "isInvoiced",
+        "invoiceNumber",
+        "discountPercentage",
+        "applyIVA",
+      ]),
+      metadata: {
+        total,
+        paymentMethod: saleData.paymentMethod,
+        formasPago: formasPagoValidas,
+        itemsCount: items.length,
+        stockDeltas: stockEventPayloads.map((p) => ({
+          productId: p.productId,
+          variantId: p.variantId,
+          productName: p.productName,
+          variantName: p.variantName,
+          delta: p.delta,
+        })),
+      },
+      correlationId,
+    });
+  } catch (err) {
+    console.error("Error al auditar la venta:", err);
+  }
 
   return { saleId: saleDocRef.id, stockWarning };
+}
+
+/** Id nuevo para una venta, a generar una sola vez por venta (ver `CreateSaleInput.saleId`). */
+export function newSaleId(firestore: Firestore): string {
+  return doc(collection(firestore, collections.SALES)).id;
 }
 
 /** Campos de cliente que guarda una venta, tomados de la ficha. */
