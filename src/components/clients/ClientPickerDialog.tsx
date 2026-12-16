@@ -39,15 +39,16 @@ import {
   TClient,
 } from "@/types/client";
 import type { TArcaPadronResult } from "@/types/arca";
-import { PosClient, posClientFrom } from "./types";
+import { useCreateClient } from "@/hooks/useClients";
 
 type Props = {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  /** Fichas de Banderas donde buscar. */
   clients: TClient[];
-  loading: boolean;
-  createClient: (data: Omit<TClient, "id" | "createdAt" | "updatedAt">) => Promise<string>;
-  onSelect: (client: PosClient) => void;
+  loading?: boolean;
+  /** Cliente elegido o recién creado (en ese caso todavía puede no estar en `clients`). */
+  onSelect: (client: TClient) => void;
 };
 
 const MAX_RESULTS = 8;
@@ -76,10 +77,12 @@ type TNewClient = {
 const EMPTY: TNewClient = { name: "", cuit: "", address: "" };
 
 /**
- * Elegir el cliente de la venta del POS: buscador con autocompletado sobre las
- * fichas de Banderas, o alta rápida con nombre y CUIT/CUIL validado en ARCA.
+ * "Agregar o buscar cliente": buscador con autocompletado sobre las fichas de
+ * Banderas, o alta rápida con nombre y CUIT/CUIL validado en ARCA. Se usa en
+ * el POS y al facturar una venta sin cliente.
  */
-export function ClientPickerDialog({ open, onOpenChange, clients, loading, createClient, onSelect }: Props) {
+export function ClientPickerDialog({ open, onOpenChange, clients, loading = false, onSelect }: Props) {
+  const createClient = useCreateClient();
   const [mode, setMode] = useState<"search" | "create">("search");
   const [query, setQuery] = useState("");
   const [highlighted, setHighlighted] = useState(0);
@@ -136,7 +139,7 @@ export function ClientPickerDialog({ open, onOpenChange, clients, loading, creat
   }, [highlighted]);
 
   const pick = (c: TClient) => {
-    onSelect(posClientFrom(c));
+    onSelect(c);
     onOpenChange(false);
   };
 
@@ -210,13 +213,7 @@ export function ClientPickerDialog({ open, onOpenChange, clients, loading, creat
         if (padron.razonSocial && padron.razonSocial !== name) data.businessName = padron.razonSocial;
       }
       const id = await createClient(data as Omit<TClient, "id" | "createdAt" | "updatedAt">);
-      onSelect({
-        id,
-        name,
-        cuit: cuit || undefined,
-        address: data.address || undefined,
-        taxCondition: form.taxCondition,
-      });
+      onSelect({ ...data, id } as TClient);
       toast.success(`Cliente ${name} creado`);
       onOpenChange(false);
     } catch (err) {
@@ -233,7 +230,7 @@ export function ClientPickerDialog({ open, onOpenChange, clients, loading, creat
         {mode === "search" ? (
           <>
             <DialogHeader className="px-5 pt-5 pb-3">
-              <DialogTitle>Cliente de la venta</DialogTitle>
+              <DialogTitle>Agregar o buscar cliente</DialogTitle>
               <DialogDescription>Buscalo por nombre, CUIT, teléfono o email, o crealo.</DialogDescription>
             </DialogHeader>
             <div className="px-5 pb-3">

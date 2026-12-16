@@ -53,6 +53,45 @@ function sectionForClient(section: EClientSection | undefined): EAuditSection {
     : EAuditSection.BANDERAS_CLIENTES
 }
 
+/**
+ * Alta de un cliente (con su registro de auditoría) sin suscribirse a la
+ * colección: para quien ya tiene la lista o no la necesita.
+ */
+export function useCreateClient() {
+  const firestore = useFirestore()
+  const { logEvent } = useAuditLog()
+  const clientsCollection = useMemo(
+    () => collection(firestore, COLLECTION_NAME),
+    [firestore]
+  )
+
+  const createClient = useCallback(async (client: Omit<TClient, 'id' | 'createdAt' | 'updatedAt'>) => {
+    try {
+      const docRef = await addDoc(clientsCollection, {
+        ...client,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp()
+      })
+      const changes = buildChanges(null, client as any, CLIENT_WATCHED_FIELDS)
+      await logEvent({
+        section: sectionForClient(client.section),
+        entityType: EAuditEntityType.CLIENT,
+        entityId: docRef.id,
+        entityLabel: client.name ?? null,
+        action: EAuditAction.CREATE,
+        description: `Creó el cliente ${client.name ?? ''}`.trim(),
+        changes,
+      })
+      return docRef.id
+    } catch (error) {
+      console.error('Error al crear cliente:', error)
+      throw new Error(`Error al crear cliente: ${error instanceof Error ? error.message : 'Error desconocido'}`)
+    }
+  }, [clientsCollection, logEvent])
+
+  return createClient
+}
+
 interface UseClientsOptions {
   pageSize?: number;
   orderByField?: string;
@@ -93,29 +132,7 @@ export function useClients(options?: UseClientsOptions) {
     idField: 'id',
   })
 
-  const createClient = useCallback(async (client: Omit<TClient, 'id' | 'createdAt' | 'updatedAt'>) => {
-    try {
-      const docRef = await addDoc(clientsCollection, {
-        ...client,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp()
-      })
-      const changes = buildChanges(null, client as any, CLIENT_WATCHED_FIELDS)
-      await logEvent({
-        section: sectionForClient(client.section),
-        entityType: EAuditEntityType.CLIENT,
-        entityId: docRef.id,
-        entityLabel: client.name ?? null,
-        action: EAuditAction.CREATE,
-        description: `Creó el cliente ${client.name ?? ''}`.trim(),
-        changes,
-      })
-      return docRef.id
-    } catch (error) {
-      console.error('Error al crear cliente:', error)
-      throw new Error(`Error al crear cliente: ${error instanceof Error ? error.message : 'Error desconocido'}`)
-    }
-  }, [clientsCollection, logEvent])
+  const createClient = useCreateClient()
 
   const updateClient = useCallback(async (id: string, client: Partial<Omit<TClient, 'id' | 'createdAt' | 'updatedAt'>>) => {
     try {

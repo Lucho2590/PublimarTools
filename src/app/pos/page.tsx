@@ -54,10 +54,10 @@ import {
   TDiscountType,
 } from "@/lib/totals";
 import { ProductCatalog } from "./ProductCatalog";
-import { ClientPickerDialog } from "./ClientPickerDialog";
-import { PosClientCard } from "./PosClientCard";
+import { ClientPickerDialog } from "@/components/clients/ClientPickerDialog";
+import { SelectedClientCard } from "@/components/clients/SelectedClientCard";
 import { PaymentStep } from "./PaymentStep";
-import { CartItem, PosClient, cartKey } from "./types";
+import { CartItem, PosClient, cartKey, posClientFrom } from "./types";
 
 const STEPS = [
   { n: 1 as const, label: "Productos" },
@@ -85,7 +85,7 @@ export default function PuntoDeVentaPage() {
   const { userRole } = useAuth();
 
   const { products, loading: productsLoading } = useProducts();
-  const { clients, loading: clientsLoading, createClient } = useClients({
+  const { clients, loading: clientsLoading } = useClients({
     section: EClientSection.BANDERAS,
   });
   const { accounts: allAccounts } = useAccounts({ includeArchived: true });
@@ -484,8 +484,7 @@ export default function PuntoDeVentaPage() {
         onOpenChange={setClientPickerOpen}
         clients={clients as unknown as TClient[]}
         loading={clientsLoading}
-        createClient={createClient}
-        onSelect={setSelectedClient}
+        onSelect={(c) => setSelectedClient(posClientFrom(c))}
       />
       {/* Header */}
       <header className="flex items-center justify-between border-b bg-white px-4 py-3 shrink-0">
@@ -568,11 +567,14 @@ export default function PuntoDeVentaPage() {
           </div>
 
           {/* Cliente de la venta */}
-          <PosClientCard
-            client={selectedClient}
-            onOpen={() => setClientPickerOpen(true)}
-            onClear={() => setSelectedClient(null)}
-          />
+          <div className="px-4 py-3 border-b">
+            <SelectedClientCard
+              client={selectedClient}
+              onOpen={() => setClientPickerOpen(true)}
+              onClear={() => setSelectedClient(null)}
+              hint="Opcional · necesario para Factura A"
+            />
+          </div>
 
           <div className="flex-1 overflow-y-auto">
             {cart.length === 0 ? (
