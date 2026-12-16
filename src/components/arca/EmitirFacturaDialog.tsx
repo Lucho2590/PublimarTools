@@ -107,6 +107,11 @@ type Props = {
   onEmitted?: (invoice: TArcaInvoice) => void;
   /** Se vinculó un cliente a la venta (para que quien guarda una copia local la actualice). */
   onClientLinked?: (client: TClient) => void;
+  /**
+   * Venta todavía sin guardar: se registra recién al confirmar la emisión, con
+   * el cliente elegido en el buscador ya cargado. Devuelve el id de la venta.
+   */
+  registerDoc?: (client: TClient | null) => Promise<string>;
 };
 
 const CF_KEY = "cf";
@@ -219,6 +224,7 @@ export function EmitirFacturaDialog({
   clients,
   onEmitted,
   onClientLinked,
+  registerDoc,
 }: Props) {
   const { data: user } = useUser();
   const firestore = useFirestore();
@@ -256,6 +262,10 @@ export function EmitirFacturaDialog({
   const [error, setError] = useState<string | null>(null);
   const [emitted, setEmitted] = useState<TArcaInvoice | null>(null);
   const requestIdRef = useRef<string>(newRequestId());
+  // Venta sin guardar (registerDoc): id con el que quedó registrada al emitir.
+  const registeredIdRef = useRef<string | null>(null);
+  const [registeredId, setRegisteredId] = useState<string | null>(null);
+  const draft = !!registerDoc && !registeredId;
 
   // Reset al abrir.
   useEffect(() => {
@@ -276,6 +286,8 @@ export function EmitirFacturaDialog({
     setError(null);
     setEmitted(null);
     requestIdRef.current = newRequestId();
+    registeredIdRef.current = null;
+    setRegisteredId(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
@@ -443,8 +455,28 @@ export function EmitirFacturaDialog({
     setEmitting(true);
     setError(null);
     try {
+      let sourceId = doc.id;
+      if (registerDoc) {
+        // La venta se guarda una sola vez, aunque la factura se reintente.
+        if (!registeredIdRef.current) {
+          try {
+            registeredIdRef.current = await registerDoc(clientToLink);
+          } catch (e) {
+            throw new Error(
+              `No se pudo registrar la venta${e instanceof Error && e.message ? `: ${e.message}` : ""}. No se emitió ninguna factura.`,
+            );
+          }
+          setRegisteredId(registeredIdRef.current);
+          if (clientToLink) {
+            // Se guardó con el cliente adentro: no hace falta vincularlo después.
+            linkedClientIdRef.current = clientToLink.id;
+            onClientLinked?.(clientToLink);
+          }
+        }
+        sourceId = registeredIdRef.current;
+      }
       if (clientToLink && linkedClientIdRef.current !== clientToLink.id) {
-        const linked = await linkClientToSale(firestore, logEvent, doc.id, clientToLink);
+        const linked = await linkClientToSale(firestore, logEvent, sourceId, clientToLink);
         if (!linked) {
           throw new Error("La venta ya tiene otro cliente asignado. Cerrá este cuadro y volvé a abrirlo.");
         }
@@ -454,7 +486,7 @@ export function EmitirFacturaDialog({
       const invoice = await emitirFactura(user, {
         requestId: requestIdRef.current,
         source,
-        sourceId: doc.id,
+        sourceId,
         receptor: {
           docTipo: form.docTipo,
           docNro: form.docTipo === DOC_TIPO.CONSUMIDOR_FINAL ? "0" : form.docNro,
@@ -501,7 +533,9 @@ export function EmitirFacturaDialog({
             Emitir factura en ARCA
           </DialogTitle>
           <DialogDescription>
-            {label} N° {docNumber} · Facturado {formatearPrecio(facturado)} de {formatearPrecio(total)}
+            {draft
+              ? `${label} nueva · ${formatearPrecio(total)} · se registra al emitir la factura`
+              : `${label} N° ${docNumber} · Facturado ${formatearPrecio(facturado)} de ${formatearPrecio(total)}`}
           </DialogDescription>
         </DialogHeader>
 
@@ -874,11 +908,17 @@ export function EmitirFacturaDialog({
               {error && (
                 <p className="text-sm rounded border border-red-200 bg-red-50 text-red-800 px-3 py-2">{error}</p>
               )}
+              {registerDoc && registeredId && (
+                <p className="text-sm flex items-start gap-2 rounded border border-emerald-200 bg-emerald-50 text-emerald-800 px-3 py-2">
+                  <CheckCircle2 className="h-4 w-4 mt-0.5 shrink-0" />
+                  La venta ya quedó registrada. Reintentá la factura o cerrá y facturala después desde la lista de ventas.
+                </p>
+              )}
             </section>
 
             <DialogFooter className="gap-2">
               <Button variant="outline" onClick={() => onOpenChange(false)} disabled={emitting}>
-                Cancelar
+                {registerDoc && registeredId ? "Facturar luego" : draft ? "Volver" : "Cancelar"}
               </Button>
               <Button
                 onClick={emit}
@@ -891,7 +931,9 @@ export function EmitirFacturaDialog({
                     Emitiendo…
                   </>
                 ) : confirming ? (
-                  `Confirmar: Factura ${fiscal?.letra ?? ""} por ${formatearPrecio(monto)}`
+                  `Confirmar: ${draft ? "registrar y emitir " : ""}Factura ${fiscal?.letra ?? ""} por ${formatearPrecio(monto)}`
+                ) : draft ? (
+                  "Registrar y emitir en ARCA"
                 ) : (
                   "Emitir en ARCA"
                 )}
@@ -899,6 +941,7 @@ export function EmitirFacturaDialog({
             </DialogFooter>
             {confirming && (
               <p className="text-xs text-muted-foreground text-right -mt-2">
+                {draft && "La venta se registra en este momento, junto con la factura. "}
                 Una factura autorizada no se puede borrar: solo se anula con una nota de crédito.
               </p>
             )}

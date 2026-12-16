@@ -36,14 +36,14 @@ import { useAccounts } from "@/hooks/useAccounts";
 import { useAuditLog } from "@/hooks/useAuditLog";
 import { useAuth } from "@/contexts/AuthContext";
 import { EClientSection, TClient } from "@/types/client";
-import { FacturarVentaPrompt, type TVentaRegistrada } from "@/components/arca/FacturarVentaPrompt";
+import { FacturarVentaPrompt, type TVentaPorRegistrar } from "@/components/arca/FacturarVentaPrompt";
 import { canEmitArca } from "@/lib/arca/roles";
 import { saleInvoiceStatus } from "@/lib/arca/amounts";
 import {
   usePaymentAccountDefaults,
   getDefaultAccountId,
 } from "@/hooks/usePaymentAccountDefaults";
-import { createSale } from "@/lib/sales";
+import { createSale, saleClientFields } from "@/lib/sales";
 import { variantDiscountsStock } from "@/lib/stock";
 import { formatearPrecio, redondearTotal } from "@/lib/utils";
 import {
@@ -54,15 +54,22 @@ import {
   TDiscountType,
 } from "@/lib/totals";
 import { ProductCatalog } from "./ProductCatalog";
-import { ClientStep } from "./ClientStep";
+import { ClientPickerDialog } from "./ClientPickerDialog";
+import { PosClientCard } from "./PosClientCard";
 import { PaymentStep } from "./PaymentStep";
 import { CartItem, PosClient, cartKey } from "./types";
 
 const STEPS = [
   { n: 1 as const, label: "Productos" },
-  { n: 2 as const, label: "Cliente" },
-  { n: 3 as const, label: "Pago" },
+  { n: 2 as const, label: "Pago" },
 ];
+
+/** Venta armada, esperando la respuesta a "¿la facturás?" para guardarse. */
+type TVentaPendiente = TVentaPorRegistrar & {
+  items: CartItem[];
+  formasPagoValidas: TSaleFormaPago[];
+  total: number;
+};
 
 const newFormaPago = (): TSaleFormaPago => ({
   id: `fp-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
@@ -99,9 +106,10 @@ export default function PuntoDeVentaPage() {
   );
   const categories = (categoriesData as unknown as TProductCategory[]) || [];
 
-  const [step, setStep] = useState<1 | 2 | 3>(1);
+  const [step, setStep] = useState<1 | 2>(1);
   const [cart, setCart] = useState<CartItem[]>([]);
   const [selectedClient, setSelectedClient] = useState<PosClient | null>(null);
+  const [clientPickerOpen, setClientPickerOpen] = useState(false);
   const [formasPago, setFormasPago] = useState<TSaleFormaPago[]>([
     newFormaPago(),
   ]);
@@ -112,8 +120,8 @@ export default function PuntoDeVentaPage() {
   const [submitting, setSubmitting] = useState(false);
   // Evita registrar dos veces la misma venta con un doble toque en "Confirmar".
   const submittingRef = useRef(false);
-  // Venta recién guardada: confirma el registro y pregunta si se factura.
-  const [ventaRegistrada, setVentaRegistrada] = useState<TVentaRegistrada | null>(null);
+  // Venta armada que espera la respuesta a "¿la facturás?" antes de guardarse.
+  const [ventaPendiente, setVentaPendiente] = useState<TVentaPendiente | null>(null);
   const defaultsAppliedRef = useRef(false);
 
   // Cascada: primero el descuento de cada ítem (queda dentro de `subtotal`),
@@ -323,8 +331,26 @@ export default function PuntoDeVentaPage() {
     setStep(1);
   };
 
-  // El monto de la primera forma lo autocompleta el efecto (resto = total).
-  const goToPayment = () => setStep(3);
+  /** Guarda la venta (con el cliente elegido al facturar, si hay). Devuelve el id. */
+  const registerSale = async (
+    venta: TVentaPendiente,
+    invoiceClient: TClient | null,
+  ): Promise<string> => {
+    const saleData = invoiceClient
+      ? { ...venta.sale, ...saleClientFields(invoiceClient) }
+      : venta.sale;
+    const { saleId, stockWarning } = await createSale(firestore, logEvent, userRole || "", {
+      saleData,
+      items: venta.items,
+      formasPagoValidas: venta.formasPagoValidas,
+      allAccounts,
+      clienteInput: saleData.clientName,
+      total: venta.total,
+    });
+    if (stockWarning) toast.warning(stockWarning);
+    else toast.success("Venta registrada con éxito");
+    return saleId;
+  };
 
   const handleConfirm = async () => {
     if (cart.length === 0) {
@@ -369,6 +395,8 @@ export default function PuntoDeVentaPage() {
       const primaryAccountId =
         formasPagoValidas.find((fp) => !!fp.accountId)?.accountId || null;
 
+      const clientFicha =
+        (selectedClient && (clients as unknown as TClient[]).find((c) => c.id === selectedClient.id)) || null;
       const clientData: Record<string, any> = {};
       if (selectedClient?.id) clientData.clientId = selectedClient.id;
       if (selectedClient?.name) clientData.clientName = selectedClient.name;
@@ -413,31 +441,22 @@ export default function PuntoDeVentaPage() {
         ...clientData,
       };
 
-      const { saleId, stockWarning } = await createSale(firestore, logEvent, userRole || "", {
-        saleData,
+      const venta: TVentaPendiente = {
+        sale: saleData,
+        client: clientFicha,
         items: cart,
         formasPagoValidas,
-        allAccounts,
-        clienteInput: selectedClient?.name,
         total,
-      });
+      };
 
-      if (stockWarning) toast.warning(stockWarning);
-      else toast.success("Venta registrada con éxito");
-
-      // La venta ya está guardada: recién ahora se puede facturar (ARCA factura
-      // contra el documento). El cuadro lleva su propia copia, así que el POS
-      // queda listo para la venta siguiente.
-      const canInvoice = canEmitArca(userRole) && saleInvoiceStatus(saleData) !== "full";
-      if (canInvoice || stockWarning) {
-        setVentaRegistrada({
-          sale: { ...saleData, id: saleId },
-          client:
-            (selectedClient?.id && (clients as unknown as TClient[]).find((c) => c.id === selectedClient.id)) || null,
-          stockWarning,
-          canInvoice,
-        });
+      // Primero se decide si se factura; la venta se guarda después (al
+      // emitir, o en el momento si va sin factura). Quien no puede facturar
+      // la registra directo.
+      if (canEmitArca(userRole) && saleInvoiceStatus(saleData) !== "full") {
+        setVentaPendiente(venta);
+        return;
       }
+      await registerSale(venta, null);
       resetAll();
     } catch (error) {
       console.error("Error al registrar la venta:", error);
@@ -451,9 +470,22 @@ export default function PuntoDeVentaPage() {
   return (
     <>
       <FacturarVentaPrompt
-        venta={ventaRegistrada}
+        venta={ventaPendiente}
         clients={clients as unknown as TClient[]}
-        onDone={() => setVentaRegistrada(null)}
+        register={(client) => registerSale(ventaPendiente!, client)}
+        onCancel={() => setVentaPendiente(null)}
+        onDone={() => {
+          setVentaPendiente(null);
+          resetAll();
+        }}
+      />
+      <ClientPickerDialog
+        open={clientPickerOpen}
+        onOpenChange={setClientPickerOpen}
+        clients={clients as unknown as TClient[]}
+        loading={clientsLoading}
+        createClient={createClient}
+        onSelect={setSelectedClient}
       />
       {/* Header */}
       <header className="flex items-center justify-between border-b bg-white px-4 py-3 shrink-0">
@@ -513,15 +545,6 @@ export default function PuntoDeVentaPage() {
               />
             ))}
           {step === 2 && (
-            <ClientStep
-              clients={clients}
-              loading={clientsLoading}
-              createClient={createClient}
-              selected={selectedClient}
-              onChange={setSelectedClient}
-            />
-          )}
-          {step === 3 && (
             <PaymentStep
               subtotal={subtotal}
               total={discountedTotal}
@@ -543,6 +566,13 @@ export default function PuntoDeVentaPage() {
             <span className="font-medium text-gray-900">Venta actual</span>
             <span className="text-sm text-gray-500">{cartCount} ítem(s)</span>
           </div>
+
+          {/* Cliente de la venta */}
+          <PosClientCard
+            client={selectedClient}
+            onOpen={() => setClientPickerOpen(true)}
+            onClear={() => setSelectedClient(null)}
+          />
 
           <div className="flex-1 overflow-y-auto">
             {cart.length === 0 ? (
@@ -681,16 +711,6 @@ export default function PuntoDeVentaPage() {
 
           {/* Total + acciones */}
           <div className="border-t p-4 space-y-3">
-            {selectedClient && (
-              <div className="text-xs text-gray-500">
-                Cliente:{" "}
-                <span className="text-gray-700 font-medium">
-                  {selectedClient.id === null
-                    ? "Sin cliente"
-                    : selectedClient.name}
-                </span>
-              </div>
-            )}
             {(itemsDiscountAmount > 0 || discountAmount > 0) && (
               <div className="flex items-center justify-between text-xs text-gray-500">
                 <span>Subtotal</span>
@@ -723,32 +743,11 @@ export default function PuntoDeVentaPage() {
                 disabled={cart.length === 0}
                 onClick={() => setStep(2)}
               >
-                Finalizar venta
+                Ir al pago
                 <ArrowRight className="w-4 h-4 ml-1" />
               </Button>
             )}
             {step === 2 && (
-              <div className="flex gap-2">
-                <Button
-                  type="button"
-                  variant="outline"
-                  className="flex-1"
-                  onClick={() => setStep(1)}
-                >
-                  <ArrowLeft className="w-4 h-4 mr-1" />
-                  Atrás
-                </Button>
-                <Button
-                  type="button"
-                  className="flex-1"
-                  onClick={goToPayment}
-                >
-                  Ir al pago
-                  <ArrowRight className="w-4 h-4 ml-1" />
-                </Button>
-              </div>
-            )}
-            {step === 3 && (
               <>
                 {discountedTotal <= 0 && (
                   <p className="text-xs text-red-600">
@@ -760,7 +759,7 @@ export default function PuntoDeVentaPage() {
                     type="button"
                     variant="outline"
                     className="flex-1"
-                    onClick={() => setStep(2)}
+                    onClick={() => setStep(1)}
                     disabled={submitting}
                   >
                     <ArrowLeft className="w-4 h-4 mr-1" />
@@ -771,7 +770,10 @@ export default function PuntoDeVentaPage() {
                     className="flex-1"
                     onClick={handleConfirm}
                     disabled={
-                      submitting || cart.length === 0 || discountedTotal <= 0
+                      submitting ||
+                      !!ventaPendiente ||
+                      cart.length === 0 ||
+                      discountedTotal <= 0
                     }
                   >
                     {submitting ? (
