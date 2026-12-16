@@ -6,7 +6,7 @@ import {
 import {
   collection,
   doc,
-  addDoc,
+  setDoc,
   updateDoc,
   getDoc,
   orderBy,
@@ -67,7 +67,11 @@ export function useCreateClient() {
 
   const createClient = useCallback(async (client: Omit<TClient, 'id' | 'createdAt' | 'updatedAt'>) => {
     try {
-      const docRef = await addDoc(clientsCollection, {
+      // setDoc sobre un id nuevo y no addDoc: si la conexión se corta después
+      // de que el servidor lo guardó, el SDK reenvía la escritura, y con addDoc
+      // falla con "Document already exists" aunque el cliente quedó creado.
+      const docRef = doc(clientsCollection)
+      await setDoc(docRef, {
         ...client,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp()

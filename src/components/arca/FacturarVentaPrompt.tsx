@@ -22,6 +22,8 @@ export type TVentaPorRegistrar = {
   sale: Record<string, any>;
   /** Ficha del cliente de la venta, si tiene. */
   client: TClient | null;
+  /** Id reservado para la venta: los reintentos escriben sobre el mismo documento. */
+  saleId: string;
 };
 
 type Props = {

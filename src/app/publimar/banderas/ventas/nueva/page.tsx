@@ -65,7 +65,7 @@ import { canEmitArca } from "@/lib/arca/roles";
 import { saleInvoiceStatus } from "@/lib/arca/amounts";
 import { useAuditLog } from "@/hooks/useAuditLog";
 import { AccountSelect } from "@/components/admin/AccountSelect";
-import { createSale, hydrateLineFromCatalog, saleClientFields } from "@/lib/sales";
+import { createSale, hydrateLineFromCatalog, newSaleId, saleClientFields } from "@/lib/sales";
 import {
   customOrderDescription,
   markWhatsappOrderProcessed,
@@ -947,6 +947,7 @@ export default function NuevaVentaPage() {
       allAccounts,
       clienteInput: invoiceClient?.name || venta.clienteInput,
       total: venta.total,
+      saleId: venta.saleId,
     });
 
     if (stockWarning) toast.warning(stockWarning);
@@ -1085,6 +1086,7 @@ export default function NuevaVentaPage() {
       const venta = {
         sale: saleData,
         client: (cliente && (clients as unknown as TClient[])?.find((c) => c.id === cliente)) || null,
+        saleId: newSaleId(firestore),
         items,
         formasPagoValidas,
         total: currentTotal,
