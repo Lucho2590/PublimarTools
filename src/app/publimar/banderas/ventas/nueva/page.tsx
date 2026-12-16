@@ -60,12 +60,12 @@ import {
 import { DiscountInput } from "@/components/admin/DiscountInput";
 import { useClients } from "@/hooks/useClients";
 import { EClientSection, TClient } from "@/types/client";
-import { FacturarVentaPrompt, type TVentaRegistrada } from "@/components/arca/FacturarVentaPrompt";
+import { FacturarVentaPrompt, type TVentaPorRegistrar } from "@/components/arca/FacturarVentaPrompt";
 import { canEmitArca } from "@/lib/arca/roles";
 import { saleInvoiceStatus } from "@/lib/arca/amounts";
 import { useAuditLog } from "@/hooks/useAuditLog";
 import { AccountSelect } from "@/components/admin/AccountSelect";
-import { createSale, hydrateLineFromCatalog } from "@/lib/sales";
+import { createSale, hydrateLineFromCatalog, saleClientFields } from "@/lib/sales";
 import {
   customOrderDescription,
   markWhatsappOrderProcessed,
@@ -112,8 +112,18 @@ export default function NuevaVentaPage() {
   const { quotes } = useQuotes();
 
   const [loading, setLoading] = useState(false);
-  // Venta recién guardada: confirma el registro y pregunta si se factura antes de salir de la página.
-  const [ventaRegistrada, setVentaRegistrada] = useState<(TVentaRegistrada & { nextHref: string }) | null>(null);
+  // Venta armada que espera la respuesta a "¿la facturás?" antes de guardarse.
+  const [ventaPendiente, setVentaPendiente] = useState<
+    | (TVentaPorRegistrar & {
+        items: SaleItem[];
+        formasPagoValidas: TSaleFormaPago[];
+        total: number;
+        clienteInput: string;
+      })
+    | null
+  >(null);
+  // A dónde ir cuando la venta quedó registrada (la lista, o el pedido de WhatsApp).
+  const nextHrefRef = useRef("/publimar/banderas/ventas");
   const [searchTerm, setSearchTerm] = useState("");
   const [selectedCategory, setSelectedCategory] = useState<string>("");
   const [items, setItems] = useState<SaleItem[]>([]);
@@ -922,11 +932,43 @@ export default function NuevaVentaPage() {
     toast.success("Item manual agregado");
   };
 
+  /** Guarda la venta (con el cliente elegido al facturar, si hay). Devuelve el id. */
+  const registerSale = async (
+    venta: NonNullable<typeof ventaPendiente>,
+    invoiceClient: TClient | null,
+  ): Promise<string> => {
+    const saleData = invoiceClient
+      ? { ...venta.sale, ...saleClientFields(invoiceClient) }
+      : venta.sale;
+    const { saleId, stockWarning } = await createSale(firestore, logEvent, userRole || "", {
+      saleData,
+      items: venta.items,
+      formasPagoValidas: venta.formasPagoValidas,
+      allAccounts,
+      clienteInput: invoiceClient?.name || venta.clienteInput,
+      total: venta.total,
+    });
+
+    if (stockWarning) toast.warning(stockWarning);
+    else toast.success("Venta registrada con éxito");
+    if (waOrder && saleId) {
+      try {
+        await markWhatsappOrderProcessed(firestore, waOrder.id, { type: "sale", id: saleId, number: saleData.number }, user?.uid);
+        nextHrefRef.current = `/publimar/whatsapp/pedidos?p=${encodeURIComponent(waOrder.id)}`;
+      } catch (error) {
+        // La venta ya está guardada: no se la hace fallar por el pedido.
+        console.error("No se pudo marcar el pedido de WhatsApp como procesado:", error);
+        toast.error("La venta se registró, pero no se pudo marcar el pedido de WhatsApp como procesado");
+      }
+    }
+    return saleId;
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
 
-    // La venta ya se guardó y está abierto el cuadro de facturación: no registrarla de nuevo.
-    if (loading || ventaRegistrada) return;
+    // Está abierto el cuadro de "¿la facturás?": la venta se registra desde ahí.
+    if (loading || ventaPendiente) return;
 
     if (items.length === 0) {
       toast.error("No hay productos en la venta");
@@ -1040,37 +1082,24 @@ export default function NuevaVentaPage() {
         ...clientData,
       };
 
-      const { saleId, stockWarning } = await createSale(firestore, logEvent, userRole || "", {
-        saleData,
+      const venta = {
+        sale: saleData,
+        client: (cliente && (clients as unknown as TClient[])?.find((c) => c.id === cliente)) || null,
         items,
         formasPagoValidas,
-        allAccounts,
-        clienteInput,
         total: currentTotal,
-      });
+        clienteInput,
+      };
 
-      if (stockWarning) toast.warning(stockWarning);
-      else toast.success("Venta registrada con éxito");
-      let nextHref = "/publimar/banderas/ventas";
-      if (waOrder && saleId) {
-        await markWhatsappOrderProcessed(firestore, waOrder.id, { type: "sale", id: saleId, number: saleData.number }, user?.uid);
-        nextHref = `/publimar/whatsapp/pedidos?p=${encodeURIComponent(waOrder.id)}`;
-      }
-
-      // La venta ya está guardada: recién ahora se puede facturar (ARCA factura
-      // contra el documento). Se sale de la página cuando se cierra el cuadro.
-      const canInvoice = canEmitArca(userRole) && saleInvoiceStatus(saleData) !== "full";
-      if (canInvoice || stockWarning) {
-        setVentaRegistrada({
-          sale: { ...saleData, id: saleId },
-          client: (cliente && (clients as unknown as TClient[])?.find((c) => c.id === cliente)) || null,
-          stockWarning,
-          canInvoice,
-          nextHref,
-        });
+      // Primero se decide si se factura; la venta se guarda después (al
+      // emitir, o en el momento si va sin factura). Quien no puede facturar
+      // la registra directo.
+      if (canEmitArca(userRole) && saleInvoiceStatus(saleData) !== "full") {
+        setVentaPendiente(venta);
         return;
       }
-      router.push(nextHref);
+      await registerSale(venta, null);
+      router.push(nextHrefRef.current);
 
     } catch (error) {
       console.error("Error al registrar la venta:", error);
@@ -2310,7 +2339,7 @@ export default function NuevaVentaPage() {
             <Button
               type="submit"
               className="bg-blue-900 hover:bg-blue-800 text-white"
-              disabled={loading || !!ventaRegistrada}
+              disabled={loading || !!ventaPendiente}
             >
               {loading ? (
                 <>
@@ -2329,9 +2358,16 @@ export default function NuevaVentaPage() {
       </form>
 
       <FacturarVentaPrompt
-        venta={ventaRegistrada}
+        venta={ventaPendiente}
         clients={clients as unknown as TClient[]}
-        onDone={() => router.push(ventaRegistrada?.nextHref || "/publimar/banderas/ventas")}
+        register={(client) => registerSale(ventaPendiente!, client)}
+        onCancel={() => setVentaPendiente(null)}
+        onDone={() => {
+          // Queda bloqueado mientras navega: la venta ya está registrada.
+          setLoading(true);
+          setVentaPendiente(null);
+          router.push(nextHrefRef.current);
+        }}
       />
     </div>
   );
