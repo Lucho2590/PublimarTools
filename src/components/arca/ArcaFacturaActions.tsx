@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useUser } from "reactfire";
-import { Eye, FileDown, Loader2, MessageCircle, Share2, Undo2 } from "lucide-react";
+import { Eye, FileDown, Loader2, MessageCircle, MoreHorizontal, Undo2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import {
@@ -15,7 +15,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Textarea } from "@/components/ui/textarea";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { MoneyInput } from "@/components/ui/money-input";
 import { ArcaApiError, emitirNotaCredito, getComprobante, newRequestId } from "@/lib/arca/api";
 import { ArcaObservaciones } from "./ArcaObservaciones";
@@ -85,46 +85,6 @@ export type TArcaFacturaContacto = { name?: string | null; phone?: string | null
 
 type TArcaPdf = { inv: TArcaInvoice; file: File; url: string };
 
-/**
- * Trae el comprobante y arma el PDF una sola vez mientras `enabled` (algún
- * diálogo abierto). Queda listo antes del click para que descargar, abrir
- * WhatsApp o compartir corran sin await y el navegador no los bloquee.
- */
-function useArcaPdf(facturaId: string | undefined, enabled: boolean) {
-  const { data: user } = useUser();
-  const [pdf, setPdf] = useState<TArcaPdf | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (!enabled || !facturaId || pdf) return;
-    let cancelled = false;
-    setLoading(true);
-    setError(null);
-    (async () => {
-      try {
-        const inv = await getComprobante(user, facturaId);
-        const file = await arcaInvoicePdfFile(inv);
-        if (!cancelled) setPdf({ inv, file, url: URL.createObjectURL(file) });
-      } catch (e) {
-        if (!cancelled) setError(e instanceof Error ? e.message : "No se pudo generar el PDF");
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [enabled, facturaId, user?.uid]);
-
-  useEffect(() => () => {
-    if (pdf) URL.revokeObjectURL(pdf.url);
-  }, [pdf]);
-
-  return { pdf, loading, error };
-}
-
 function saveFile(pdf: TArcaPdf) {
   const a = document.createElement("a");
   a.href = pdf.url;
@@ -134,7 +94,13 @@ function saveFile(pdf: TArcaPdf) {
   a.remove();
 }
 
-/** Vista previa, descargar PDF, enviar por WhatsApp y emitir nota de crédito para una factura ARCA. */
+const itemClass =
+  "flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-sm hover:bg-accent disabled:pointer-events-none disabled:opacity-50";
+
+/**
+ * Menú "…" de una factura ARCA: ver, descargar PDF, enviar por WhatsApp y
+ * emitir nota de crédito.
+ */
 export function ArcaFacturaActions({
   factura,
   contacto,
@@ -145,75 +111,138 @@ export function ArcaFacturaActions({
   className?: string;
 }) {
   const { data: user } = useUser();
-  const [loadingPdf, setLoadingPdf] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
   const [ncOpen, setNcOpen] = useState(false);
   const [previewOpen, setPreviewOpen] = useState(false);
-  const [waOpen, setWaOpen] = useState(false);
-  const shared = useArcaPdf(factura.arcaInvoiceId, previewOpen || waOpen);
+  const [pdf, setPdf] = useState<TArcaPdf | null>(null);
+  const [pdfError, setPdfError] = useState<string | null>(null);
+  // El PDF se arma una sola vez y lo reusan ver / descargar / WhatsApp.
+  const pdfPromise = useRef<Promise<TArcaPdf> | null>(null);
+
+  useEffect(() => () => {
+    if (pdf) URL.revokeObjectURL(pdf.url);
+  }, [pdf]);
+
   if (!factura.arcaInvoiceId) return null;
 
-  const pdf = async () => {
-    if (shared.pdf) return saveFile(shared.pdf);
-    setLoadingPdf(true);
+  const getPdf = () => {
+    if (!pdfPromise.current) {
+      pdfPromise.current = (async () => {
+        const inv = await getComprobante(user, factura.arcaInvoiceId!);
+        const file = await arcaInvoicePdfFile(inv);
+        const built = { inv, file, url: URL.createObjectURL(file) };
+        setPdf(built);
+        return built;
+      })();
+      pdfPromise.current.catch(() => {
+        pdfPromise.current = null;
+      });
+    }
+    return pdfPromise.current;
+  };
+
+  const run = async (fn: () => Promise<void>) => {
+    setMenuOpen(false);
+    setBusy(true);
     try {
-      const inv = await getComprobante(user, factura.arcaInvoiceId!);
-      await downloadArcaInvoicePdf(inv);
+      await fn();
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "No se pudo generar el PDF");
     } finally {
-      setLoadingPdf(false);
+      setBusy(false);
     }
   };
 
+  const preview = () => {
+    setMenuOpen(false);
+    setPdfError(null);
+    setPreviewOpen(true);
+    getPdf().catch((e) => setPdfError(e instanceof Error ? e.message : "No se pudo generar el PDF"));
+  };
+
+  const download = () => run(async () => saveFile(await getPdf()));
+
+  /**
+   * Descarga el PDF y abre el chat de WhatsApp con el mensaje. La pestaña se
+   * abre en el click (antes de esperar el PDF) para que el navegador no la
+   * bloquee como popup. Un link de WhatsApp no puede llevar archivos: el PDF
+   * queda descargado para adjuntarlo.
+   */
+  const whatsapp = () => {
+    const win = window.open("", "_blank");
+    return run(async () => {
+      try {
+        const built = await getPdf();
+        const nombre = contacto?.name?.trim() || built.inv.receptor.razonSocial?.trim() || "";
+        const que = factura.kind === "nc" ? "la nota de crédito" : "tu factura de compra";
+        const text = `Hola${nombre ? ` ${nombre}` : ""}, te enviamos ${que}.`;
+        const url = `https://wa.me/${whatsappNumber(contacto?.phone)}?text=${encodeURIComponent(text)}`;
+        saveFile(built);
+        if (win) win.location.href = url;
+        else window.open(url, "_blank");
+        toast.success("PDF descargado: adjuntalo en el chat de WhatsApp");
+      } catch (e) {
+        win?.close();
+        throw e;
+      }
+    });
+  };
+
   return (
-    <div className={cn("flex gap-1", className)}>
-      <Button type="button" size="sm" variant="outline" onClick={() => setPreviewOpen(true)} title="Ver factura">
-        <Eye className="h-4 w-4" />
-      </Button>
-      <Button type="button" size="sm" variant="outline" onClick={pdf} disabled={loadingPdf} title="Descargar PDF">
-        {loadingPdf ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileDown className="h-4 w-4" />}
-      </Button>
-      <Button
-        type="button"
-        size="sm"
-        variant="outline"
-        onClick={() => setWaOpen(true)}
-        title="Enviar por WhatsApp"
-        className="text-emerald-600 hover:text-emerald-700"
-      >
-        <MessageCircle className="h-4 w-4" />
-      </Button>
-      {factura.kind !== "nc" && (
-        <>
+    <div className={cn("flex", className)}>
+      <Popover open={menuOpen} onOpenChange={setMenuOpen}>
+        <PopoverTrigger asChild>
           <Button
             type="button"
-            size="sm"
-            variant="outline"
-            onClick={() => setNcOpen(true)}
-            title="Emitir nota de crédito"
-            className="text-red-600 hover:text-red-700"
+            variant="ghost"
+            size="icon"
+            title="Acciones"
+            disabled={busy}
+            className="h-8 w-8 text-slate-500 hover:text-slate-900"
           >
-            <Undo2 className="h-4 w-4" />
+            {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <MoreHorizontal className="h-4 w-4" />}
           </Button>
-          <NotaCreditoDialog open={ncOpen} onOpenChange={setNcOpen} facturaId={factura.arcaInvoiceId} />
-        </>
+        </PopoverTrigger>
+        <PopoverContent align="end" className="w-52 p-1">
+          <button type="button" className={itemClass} onClick={preview}>
+            <Eye className="h-4 w-4" />
+            Ver factura
+          </button>
+          <button type="button" className={itemClass} onClick={download}>
+            <FileDown className="h-4 w-4" />
+            Descargar PDF
+          </button>
+          <button type="button" className={itemClass} onClick={whatsapp}>
+            <MessageCircle className="h-4 w-4 text-emerald-600" />
+            Enviar por WhatsApp
+          </button>
+          {factura.kind !== "nc" && (
+            <button
+              type="button"
+              className={cn(itemClass, "text-red-600 hover:text-red-700")}
+              onClick={() => {
+                setMenuOpen(false);
+                setNcOpen(true);
+              }}
+            >
+              <Undo2 className="h-4 w-4" />
+              Emitir nota de crédito
+            </button>
+          )}
+        </PopoverContent>
+      </Popover>
+      {factura.kind !== "nc" && (
+        <NotaCreditoDialog open={ncOpen} onOpenChange={setNcOpen} facturaId={factura.arcaInvoiceId} />
       )}
       <PreviewDialog
         open={previewOpen}
         onOpenChange={setPreviewOpen}
         title={`${factura.tipo} ${factura.numero}`}
-        {...shared}
-        onWhatsapp={() => {
-          setPreviewOpen(false);
-          setWaOpen(true);
-        }}
-      />
-      <WhatsappDialog
-        open={waOpen}
-        onOpenChange={setWaOpen}
-        factura={factura}
-        contacto={contacto}
-        {...shared}
+        pdf={pdf}
+        error={pdfError}
+        onDownload={download}
+        onWhatsapp={whatsapp}
       />
     </div>
   );
@@ -224,16 +253,16 @@ function PreviewDialog({
   onOpenChange,
   title,
   pdf,
-  loading,
   error,
+  onDownload,
   onWhatsapp,
 }: {
   open: boolean;
   onOpenChange: (o: boolean) => void;
   title: string;
   pdf: TArcaPdf | null;
-  loading: boolean;
   error: string | null;
+  onDownload: () => void;
   onWhatsapp: () => void;
 }) {
   return (
@@ -248,11 +277,9 @@ function PreviewDialog({
           ) : error ? (
             <p className="m-4 text-sm rounded border border-red-200 bg-red-50 text-red-800 px-3 py-2">{error}</p>
           ) : (
-            loading && (
-              <div className="h-full flex items-center justify-center">
-                <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
-              </div>
-            )
+            <div className="h-full flex items-center justify-center">
+              <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
+            </div>
           )}
         </div>
         <DialogFooter className="gap-2 sm:gap-0">
@@ -268,162 +295,11 @@ function PreviewDialog({
             <MessageCircle className="h-4 w-4 mr-1.5" />
             Enviar por WhatsApp
           </Button>
-          <Button onClick={() => pdf && saveFile(pdf)} disabled={!pdf}>
+          <Button onClick={onDownload} disabled={!pdf}>
             <FileDown className="h-4 w-4 mr-1.5" />
             Descargar PDF
           </Button>
         </DialogFooter>
-      </DialogContent>
-    </Dialog>
-  );
-}
-
-function WhatsappDialog({
-  open,
-  onOpenChange,
-  factura,
-  contacto,
-  pdf,
-  loading,
-  error,
-}: {
-  open: boolean;
-  onOpenChange: (o: boolean) => void;
-  factura: TFactura;
-  contacto?: TArcaFacturaContacto;
-  pdf: TArcaPdf | null;
-  loading: boolean;
-  error: string | null;
-}) {
-  const [phone, setPhone] = useState("");
-  const [message, setMessage] = useState("");
-  const [canShareFiles, setCanShareFiles] = useState(false);
-
-  const messageTouched = useRef(false);
-
-  // Al abrir: teléfono y saludo del contacto de la orden/venta (editables).
-  useEffect(() => {
-    if (!open) return;
-    messageTouched.current = false;
-    setPhone(contacto?.phone?.trim() || "");
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open]);
-
-  // Sin nombre de contacto, el saludo usa la razón social de la factura, que
-  // llega con el PDF: se rearma mientras no lo hayan editado a mano.
-  useEffect(() => {
-    if (!open || messageTouched.current) return;
-    const nombre = contacto?.name?.trim() || pdf?.inv.receptor.razonSocial?.trim() || "";
-    const que = factura.kind === "nc" ? "la nota de crédito" : "tu factura de compra";
-    setMessage(`Hola${nombre ? ` ${nombre}` : ""}, te enviamos ${que}.`);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, pdf]);
-
-  useEffect(() => {
-    setCanShareFiles(!!pdf && typeof navigator !== "undefined" && !!navigator.canShare?.({ files: [pdf.file] }));
-  }, [pdf]);
-
-  const numero = whatsappNumber(phone);
-  const waUrl = `https://wa.me/${numero}?text=${encodeURIComponent(message)}`;
-
-  const downloadAndOpen = () => {
-    if (!pdf) return;
-    saveFile(pdf);
-    window.open(waUrl, "_blank");
-    toast.success("PDF descargado: adjuntalo en el chat con el clip 📎 o arrastrándolo");
-    onOpenChange(false);
-  };
-
-  const share = async () => {
-    if (!pdf) return;
-    try {
-      await navigator.share({ files: [pdf.file], text: message });
-      onOpenChange(false);
-    } catch (e) {
-      // Cancelar la hoja de compartir no es un error.
-      if (!(e instanceof DOMException && e.name === "AbortError")) {
-        toast.error("No se pudo compartir el PDF");
-      }
-    }
-  };
-
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-md">
-        <DialogHeader>
-          <DialogTitle>Enviar por WhatsApp</DialogTitle>
-          <DialogDescription>
-            {factura.tipo} {factura.numero}
-          </DialogDescription>
-        </DialogHeader>
-
-        <div className="space-y-4">
-          <div className="space-y-1.5">
-            <Label>Teléfono</Label>
-            <Input
-              value={phone}
-              onChange={(e) => setPhone(e.target.value)}
-              placeholder="Ej: 223 541-6600"
-              inputMode="tel"
-            />
-            {!numero && (
-              <p className="text-xs text-muted-foreground">
-                Sin teléfono, WhatsApp te deja elegir el contacto.
-              </p>
-            )}
-          </div>
-          <div className="space-y-1.5">
-            <Label>Mensaje</Label>
-            <Textarea
-              value={message}
-              onChange={(e) => {
-                messageTouched.current = true;
-                setMessage(e.target.value);
-              }}
-              rows={3}
-            />
-          </div>
-
-          {error && <p className="text-sm rounded border border-red-200 bg-red-50 text-red-800 px-3 py-2">{error}</p>}
-
-          <p className={cn("text-xs text-muted-foreground", canShareFiles && "hidden md:block")}>
-            Se descarga el PDF y se abre el chat con el mensaje. WhatsApp no deja adjuntar archivos desde un
-            link: sumalo con el clip 📎 o arrastrándolo a la conversación.
-          </p>
-          {canShareFiles && (
-            <p className="text-xs text-muted-foreground md:hidden">
-              <b>Compartir PDF</b> manda el PDF con el mensaje: elegí WhatsApp y el contacto. <b>Abrir chat</b> va
-              directo a la conversación, pero solo con el mensaje.
-            </p>
-          )}
-
-          <DialogFooter className="gap-2 sm:gap-0">
-            {canShareFiles && (
-              <>
-                <Button variant="outline" className="md:hidden" onClick={() => window.open(waUrl, "_blank")}>
-                  <MessageCircle className="h-4 w-4 mr-1.5" />
-                  Abrir chat
-                </Button>
-                <Button className="md:hidden bg-emerald-600 hover:bg-emerald-700" onClick={share} disabled={!pdf}>
-                  <Share2 className="h-4 w-4 mr-1.5" />
-                  Compartir PDF
-                </Button>
-              </>
-            )}
-            <Button
-              onClick={downloadAndOpen}
-              disabled={!pdf}
-              className={cn("bg-emerald-600 hover:bg-emerald-700", canShareFiles && "hidden md:inline-flex")}
-            >
-              {loading ? (
-                <Loader2 className="h-4 w-4 mr-1.5 animate-spin" />
-              ) : (
-                <MessageCircle className="h-4 w-4 mr-1.5" />
-              )}
-              Descargar PDF y abrir WhatsApp
-            </Button>
-          </DialogFooter>
-        </div>
       </DialogContent>
     </Dialog>
   );
