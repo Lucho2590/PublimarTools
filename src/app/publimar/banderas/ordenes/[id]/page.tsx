@@ -467,6 +467,22 @@ export default function OrderDetailsPage({
     c.id === order?.clientId || c.id === order?.client?.id
   );
 
+  // A quién se le manda la factura por WhatsApp (mismo orden que los campos
+  // Contacto y Teléfono de la orden).
+  const facturaContacto = {
+    name:
+      editedOrder?.contact?.name ||
+      selectedClient?.contacts?.[0]?.name ||
+      editedOrder?.clientName ||
+      order?.client?.name,
+    phone:
+      editedOrder?.telefono ||
+      selectedClient?.phone ||
+      editedOrder?.contact?.phone ||
+      selectedClient?.contacts?.[0]?.phone ||
+      order?.client?.phone,
+  };
+
   // Cálculo canónico compartido: primero el descuento de cada ítem (ya dentro
   // de `subtotal`), después el general sobre ese subtotal ya descontado.
   // El % va sobre el neto sin IVA, igual que en el alta de órdenes.
@@ -2440,7 +2456,7 @@ export default function OrderDetailsPage({
                             </div>
                           </div>
                           {factura.arcaInvoiceId ? (
-                            <ArcaFacturaActions factura={factura} />
+                            <ArcaFacturaActions factura={factura} contacto={facturaContacto} />
                           ) : (
                           <div className="flex gap-2">
                             <Button

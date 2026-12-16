@@ -101,3 +101,20 @@ export function phoneMatchKey(value: string | undefined | null): string {
   }
   return d.slice(-10);
 }
+
+/**
+ * Número para wa.me a partir de un teléfono cargado de cualquier forma
+ * ("223 541-6600", "0223 15 541-6600", "+54 9 223 5416600"...). Si es un número
+ * argentino (10 dígitos con característica) se arma como móvil AR (549...).
+ * Devuelve "" si no hay un teléfono utilizable.
+ */
+export function whatsappNumber(phone: string | undefined | null): string {
+  const digits = onlyDigits(phone);
+  if (digits.length < 8) return "";
+  // Otro país con código explícito (+598..., etc.): se respeta tal cual.
+  if (String(phone).trim().startsWith("+") && !digits.startsWith("54")) {
+    return digits;
+  }
+  const key = phoneMatchKey(phone);
+  return key.length === 10 ? `549${key}` : digits;
+}

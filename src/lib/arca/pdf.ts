@@ -43,9 +43,21 @@ export function arcaQrUrl(inv: TArcaInvoice): string {
   return `https://www.afip.gob.ar/fe/qr/?p=${b64}`;
 }
 
+/** "Factura_B_00099-00000004.pdf" */
+export function arcaInvoiceFileName(inv: TArcaInvoice): string {
+  return `${`${cbteTipoLabel(inv.cbteTipo)} ${inv.numeroFormateado}`.replace(/\s+/g, "_")}.pdf`;
+}
+
 export async function downloadArcaInvoicePdf(inv: TArcaInvoice): Promise<void> {
   const pdf = await buildArcaInvoicePdf(inv);
-  pdf.save(`${`${cbteTipoLabel(inv.cbteTipo)} ${inv.numeroFormateado}`.replace(/\s+/g, "_")}.pdf`);
+  pdf.save(arcaInvoiceFileName(inv));
+}
+
+/** El PDF como File (para la vista previa, descargarlo o compartirlo). */
+export async function arcaInvoicePdfFile(inv: TArcaInvoice): Promise<File> {
+  const pdf = await buildArcaInvoicePdf(inv);
+  const blob = pdf.output("blob");
+  return new File([blob], arcaInvoiceFileName(inv), { type: "application/pdf" });
 }
 
 export async function buildArcaInvoicePdf(inv: TArcaInvoice) {
@@ -75,12 +87,43 @@ export async function buildArcaInvoicePdf(inv: TArcaInvoice) {
   }
 
   // ---- Encabezado: emisor | letra | datos del comprobante ----
+  // Los recuadros se dibujan al final, con el alto que ocupó el texto: así un
+  // domicilio o una razón social largos agrandan el cuadro en vez de salirse.
   const top = 9;
-  const headH = 48;
+  const LINE = 4.2;
   pdf.setLineWidth(0.3);
-  pdf.rect(M, top, W - 2 * M, headH);
-  pdf.line(mid, top + 14, mid, top + headH);
-  // Recuadro de la letra
+
+  /**
+   * "Etiqueta: valor" con sangría francesa: la primera línea del valor sigue a
+   * la etiqueta y las siguientes vuelven al margen, para que una etiqueta larga
+   * no deje el valor encajonado en una columna angosta. Devuelve el y siguiente.
+   */
+  const labeled = (label: string, value: string, x: number, yy: number, maxW: number) => {
+    pdf.setFont("helvetica", "bold");
+    const labelText = `${label}: `;
+    const lw = pdf.getTextWidth(labelText);
+    pdf.text(labelText, x, yy);
+    pdf.setFont("helvetica", "normal");
+    const words = (String(value || "").trim() || "-").split(/\s+/);
+    // Primera línea: lo que entra al lado de la etiqueta (puede no entrar nada).
+    let first = "";
+    while (words.length) {
+      const next = first ? `${first} ${words[0]}` : words[0];
+      if (pdf.getTextWidth(next) > maxW - lw) break;
+      first = next;
+      words.shift();
+    }
+    if (first) pdf.text(first, x + lw, yy);
+    let yNext = yy + LINE;
+    if (words.length) {
+      const rest = pdf.splitTextToSize(words.join(" "), maxW) as string[];
+      pdf.text(rest, x, yNext);
+      yNext += rest.length * LINE;
+    }
+    return yNext;
+  };
+
+  // Recuadro de la letra (se dibuja antes que el texto; el resto, después).
   pdf.setFillColor(255, 255, 255);
   pdf.rect(mid - 8, top, 16, 14, "FD");
   pdf.setFont("helvetica", "bold");
@@ -90,38 +133,38 @@ export async function buildArcaInvoicePdf(inv: TArcaInvoice) {
   pdf.text(`COD. ${String(inv.cbteTipo).padStart(2, "0")}`, mid, top + 12.5, { align: "center" });
 
   // Emisor
+  const leftW = mid - M - 12;
   pdf.setFontSize(13);
-  const razonLines = pdf.splitTextToSize(inv.emisor.razonSocial || "-", mid - M - 14);
+  const razonLines = pdf.splitTextToSize(inv.emisor.razonSocial || "-", leftW - 2);
   pdf.text(razonLines, M + 4, top + 9);
   pdf.setFontSize(8.5);
   let y = top + 9 + razonLines.length * 5.5 + 2;
-  const labeled = (label: string, value: string, x: number, yy: number, maxW = mid - M - 8) => {
-    pdf.setFont("helvetica", "bold");
-    pdf.text(`${label}: `, x, yy);
-    const lw = pdf.getTextWidth(`${label}: `);
-    pdf.setFont("helvetica", "normal");
-    const lines = pdf.splitTextToSize(value || "-", maxW - lw);
-    pdf.text(lines, x + lw, yy);
-    return yy + lines.length * 4.2;
-  };
-  y = labeled("Razón Social", inv.emisor.razonSocial, M + 4, y);
-  y = labeled("Domicilio Comercial", inv.emisor.domicilioComercial, M + 4, y);
-  labeled("Condición frente al IVA", inv.emisor.condicionIva, M + 4, y);
+  y = labeled("Razón Social", inv.emisor.razonSocial, M + 4, y, leftW);
+  y = labeled("Domicilio Comercial", inv.emisor.domicilioComercial, M + 4, y, leftW);
+  y = labeled("Condición frente al IVA", inv.emisor.condicionIva, M + 4, y, leftW);
 
   // Datos del comprobante
+  const rightX = mid + 10;
+  const rightW = W - M - rightX - 3;
   pdf.setFont("helvetica", "bold");
   pdf.setFontSize(15);
-  pdf.text(titulo, mid + 10, top + 9);
+  pdf.text(titulo, rightX, top + 9);
   pdf.setFontSize(8.5);
   const [pv, nro] = (inv.numeroFormateado || "").split("-");
   let ry = top + 16;
-  ry = labeled("Punto de Venta", pv || String(inv.puntoVenta), mid + 10, ry, W - M - mid - 12);
-  ry = labeled("Comp. Nro", nro || String(inv.numero), mid + 10, ry, W - M - mid - 12);
-  ry = labeled("Fecha de Emisión", isoToAr(inv.fecha), mid + 10, ry, W - M - mid - 12);
+  ry = labeled("Punto de Venta", pv || String(inv.puntoVenta), rightX, ry, rightW);
+  ry = labeled("Comp. Nro", nro || String(inv.numero), rightX, ry, rightW);
+  ry = labeled("Fecha de Emisión", isoToAr(inv.fecha), rightX, ry, rightW);
   ry += 1.5;
-  ry = labeled("CUIT", formatCuit(inv.emisor.cuit), mid + 10, ry, W - M - mid - 12);
-  ry = labeled("Ingresos Brutos", inv.emisor.iibb, mid + 10, ry, W - M - mid - 12);
-  labeled("Fecha de Inicio de Actividades", isoToAr(inv.emisor.inicioActividades), mid + 10, ry, W - M - mid - 12);
+  ry = labeled("CUIT", formatCuit(inv.emisor.cuit), rightX, ry, rightW);
+  ry = labeled("Ingresos Brutos", inv.emisor.iibb, rightX, ry, rightW);
+  ry = labeled("Fecha de Inicio de Actividades", isoToAr(inv.emisor.inicioActividades), rightX, ry, rightW);
+
+  // El y que devuelve labeled es la línea base siguiente; el texto real termina
+  // ~LINE más arriba, así que con +1 queda el mismo aire que antes abajo.
+  const headH = Math.max(48, Math.max(y, ry) - LINE - top + 5);
+  pdf.rect(M, top, W - 2 * M, headH);
+  pdf.line(mid, top + 14, mid, top + headH);
 
   // ---- Receptor ----
   const rTop = top + headH + 2;
@@ -132,15 +175,17 @@ export async function buildArcaInvoicePdf(inv: TArcaInvoice) {
     inv.kind === "nc" && inv.facturaAsociadaNumero && inv.facturaAsociadaCbteTipo
       ? `${cbteTipoLabel(inv.facturaAsociadaCbteTipo)} ${inv.facturaAsociadaNumero}`
       : null;
-  const rH = asociado ? 26 : 22;
-  pdf.rect(M, rTop, W - 2 * M, rH);
+  const recLeftW = mid - M - 8;
+  const recRightW = W - M - mid - 4;
   let ly = rTop + 6;
-  ly = labeled(docTipoLabel(r.docTipo), docValue, M + 4, ly);
-  ly = labeled("Condición frente al IVA", condicionLabel, M + 4, ly);
-  if (asociado) labeled("Comprobante asociado", asociado, M + 4, ly);
+  ly = labeled(docTipoLabel(r.docTipo), docValue, M + 4, ly, recLeftW);
+  ly = labeled("Condición frente al IVA", condicionLabel, M + 4, ly, recLeftW);
+  if (asociado) ly = labeled("Comprobante asociado", asociado, M + 4, ly, recLeftW);
   let ry2 = rTop + 6;
-  ry2 = labeled("Apellido y Nombre / Razón Social", r.razonSocial, mid, ry2, W - M - mid - 4);
-  labeled("Domicilio", r.domicilio || "-", mid, ry2, W - M - mid - 4);
+  ry2 = labeled("Apellido y Nombre / Razón Social", r.razonSocial, mid, ry2, recRightW);
+  ry2 = labeled("Domicilio", r.domicilio || "-", mid, ry2, recRightW);
+  const rH = Math.max(asociado ? 26 : 22, Math.max(ly, ry2) - LINE - rTop + 5);
+  pdf.rect(M, rTop, W - 2 * M, rH);
 
   // ---- Ítems ----
   // En la A los precios van netos de IVA; en la B, finales.
