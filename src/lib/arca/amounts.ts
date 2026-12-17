@@ -135,6 +135,20 @@ export function saleInvoiceStatus(sale: TInvoiceStatusSource): TSaleInvoiceStatu
   return pendingToInvoice(total, facturas) > 0.009 ? "partial" : "full";
 }
 
+/**
+ * Monto facturado según el estado: una factura manual sin monto cubre el
+ * total (ver saleInvoiceStatus), así que no alcanza con sumar las facturas.
+ */
+export function invoicedAmount(
+  total: number,
+  status: TSaleInvoiceStatus,
+  facturas: TFactura[] | undefined | null,
+): number {
+  if (status === "full") return round2(total);
+  if (status === "none") return 0;
+  return Math.min(round2(total), invoicedNet(facturas));
+}
+
 // --------------------------------------------------------------------------
 // Ítems del comprobante
 // --------------------------------------------------------------------------

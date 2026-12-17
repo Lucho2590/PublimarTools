@@ -193,6 +193,11 @@ export const navConfig: NavItem[] = [
         icon: TrendingUp,
       },
       {
+        name: "Ventas",
+        href: "/publimar/administracion/ventas",
+        icon: ShoppingCart,
+      },
+      {
         name: "Analíticas",
         href: "/publimar/administracion/analiticas",
         icon: BarChart3,

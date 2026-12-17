@@ -6,6 +6,7 @@ import {
   CreditCard,
   Receipt,
   Users,
+  ShoppingCart,
   type LucideIcon,
 } from "lucide-react";
 
@@ -32,6 +33,13 @@ export const GRANTABLE_MODULES: TGrantableModule[] = [
     href: "/publimar/administracion/finanzas",
     group: "Administración",
     icon: TrendingUp,
+  },
+  {
+    key: "admin-ventas",
+    label: "Ventas",
+    href: "/publimar/administracion/ventas",
+    group: "Administración",
+    icon: ShoppingCart,
   },
   {
     key: "admin-analiticas",

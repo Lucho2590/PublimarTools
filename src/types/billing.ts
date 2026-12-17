@@ -1,4 +1,4 @@
-import { EPaymentMethod } from "./sale";
+import { EPaymentMethod, TFactura } from "./sale";
 
 // Estados de facturación
 export enum EBillingStatus {
@@ -88,6 +88,10 @@ export type TBilling = {
 
   // Estado
   status: EBillingStatus;
+
+  // Facturas cargadas a mano (tipo, número, fecha, monto). Con al menos una
+  // cuenta como facturada en Administración → Ventas.
+  facturas?: TFactura[];
 
   // Metadata
   createdAt: any;
