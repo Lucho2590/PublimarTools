@@ -38,6 +38,8 @@ import { EQuoteStatus } from "@/types/quote";
 import { EClientSection } from "@/types/client";
 import { Eye, DollarSign, Clock, CheckCircle, RefreshCw } from "lucide-react";
 import { toast } from "sonner";
+import { saleInvoiceStatus, invoicedAmount } from "@/lib/arca/amounts";
+import { InvoiceStatusBadge } from "@/components/facturas/InvoiceStatusBadge";
 
 export default function FacturacionPage() {
   const [searchTerm, setSearchTerm] = useState("");
@@ -201,6 +203,7 @@ export default function FacturacionPage() {
 
   // Filtrar billings
   const filteredBillings = billings?.filter((billing) => {
+    if (isDeleted(billing)) return false;
     const searchNormalized = normalizeText(searchTerm);
     const matchesSearch =
       normalizeText(billing.number || '').includes(searchNormalized) ||
@@ -452,6 +455,7 @@ export default function FacturacionPage() {
                     <TableHead className="text-right hidden sm:table-cell">Pagado</TableHead>
                     <TableHead className="text-right hidden sm:table-cell">Saldo</TableHead>
                     <TableHead className="text-center">Estado</TableHead>
+                    <TableHead className="text-center hidden md:table-cell">Factura</TableHead>
                     <TableHead className="text-center">Acciones</TableHead>
                   </TableRow>
                 </TableHeader>
@@ -487,6 +491,18 @@ export default function FacturacionPage() {
                             {getStatusLabel(billing.status)}
                           </span>
                         </TableCell>
+                        <TableCell className="text-center hidden md:table-cell">
+                          {(() => {
+                            const total = Number(billing.totalAmount) || 0;
+                            const invoiceStatus = saleInvoiceStatus({ total, facturas: billing.facturas });
+                            return (
+                              <InvoiceStatusBadge
+                                status={invoiceStatus}
+                                pendiente={total - invoicedAmount(total, invoiceStatus, billing.facturas)}
+                              />
+                            );
+                          })()}
+                        </TableCell>
                         <TableCell className="text-center">
                           <Button
                             asChild
@@ -505,7 +521,7 @@ export default function FacturacionPage() {
                   ) : (
                     <TableRow>
                       <TableCell
-                        colSpan={9}
+                        colSpan={10}
                         className="text-center py-6 text-slate-500"
                       >
                         {searchTerm || statusFilter !== "all"

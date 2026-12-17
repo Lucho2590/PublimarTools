@@ -44,6 +44,8 @@ import { Badge } from "@/components/ui/badge";
 import { useClientAvailableCredit } from "@/hooks/useCreditNotes";
 import { applyCreditNoteToDocument } from "@/lib/creditNotes";
 import { formatearPrecio } from "@/lib/utils";
+import { ManualFacturasCard } from "@/components/facturas/ManualFacturasCard";
+import type { TFactura } from "@/types/sale";
 
 export default function FacturacionDetailPage() {
   const params = useParams();
@@ -347,6 +349,15 @@ export default function FacturacionDetailPage() {
     }
   };
 
+  // Facturas cargadas a mano: con al menos una cuenta como facturada.
+  const handleSaveFacturas = async (facturas: TFactura[]) => {
+    await updateDoc(billingRef, {
+      facturas,
+      updatedAt: serverTimestamp(),
+      updatedBy: user?.uid,
+    });
+  };
+
   if (status === "loading") {
     return (
       <div className="flex justify-center my-12">
@@ -503,6 +514,17 @@ export default function FacturacionDetailPage() {
               )}
             </CardContent>
           </Card>
+
+          {/* Facturas cargadas a mano */}
+          <ManualFacturasCard
+            facturas={billing.facturas || []}
+            total={Number(billing.totalAmount) || 0}
+            onSave={handleSaveFacturas}
+            defaultTipo={(() => {
+              const tipo = billing.formasPago?.find((fp) => fp.factura && fp.tipoFactura)?.tipoFactura;
+              return tipo ? `Factura ${tipo}` : undefined;
+            })()}
+          />
 
           {/* Historial de Pagos */}
           <Card>

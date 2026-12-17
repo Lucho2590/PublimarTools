@@ -15,6 +15,7 @@ import {
   BarChart3,
   ArrowRight,
   FileText,
+  ShoppingCart,
   type LucideIcon,
 } from "lucide-react";
 import { useAuth } from "@/contexts/AuthContext";
@@ -39,6 +40,13 @@ const SECTIONS: AdminSection[] = [
       "Ingresos, gastos y movimientos de cuentas en un solo lugar. Filtros por departamento, método y cuenta.",
     href: "/publimar/administracion/finanzas",
     icon: TrendingUp,
+  },
+  {
+    title: "Ventas",
+    description:
+      "Todas las ventas de Banderas y Vía Pública. Filtrá por unidad de negocio y por lo facturado o pendiente de facturar.",
+    href: "/publimar/administracion/ventas",
+    icon: ShoppingCart,
   },
   {
     title: "Analíticas",
