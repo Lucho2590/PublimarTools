@@ -1,8 +1,16 @@
 "use client";
 
 import { useState } from "react";
-import { Building2, Check, Copy, User } from "lucide-react";
+import { useFirestore } from "reactfire";
+import { doc, serverTimestamp, updateDoc } from "firebase/firestore";
+import { Building2, Check, Copy, Star, User } from "lucide-react";
 import { toast } from "sonner";
+import { Button } from "@/components/ui/button";
+import { useGoogleReviewsSummary } from "@/hooks/useGoogleReviewsSummary";
+import collections from "@/lib/collections";
+import { effectiveReviewUrl, reviewRequestMessage } from "@/lib/googleReviews/requestReview";
+import { whatsappNumber } from "@/lib/phone";
+import { toDateSafe } from "@/lib/utils";
 import { EClientType, TClient } from "@/types/client";
 import { TSale } from "@/types/sale";
 import { getTaxConditionLabel } from "@/lib/taxCondition";
@@ -46,9 +54,12 @@ function CopyButton({ label, value }: TRow) {
  */
 export function SaleClientInfo({
   sale,
+  saleId,
   client,
 }: {
   sale: TSale;
+  /** Para registrar en la venta que ya se pidió la reseña. */
+  saleId?: string | null;
   client?: TClient | null;
 }) {
   const isCompany = client?.type === EClientType.COMPANY;
@@ -114,6 +125,83 @@ export function SaleClientInfo({
           </div>
         ))}
       </dl>
+      <AskForReviewButton
+        saleId={saleId}
+        clientName={contactName && isCompany ? contactName : name}
+        phone={phone}
+        requestedAt={sale.reviewRequestedAt}
+      />
+    </div>
+  );
+}
+
+/**
+ * Abre WhatsApp con el mensaje para pedir reseña en Google (link de
+ * Banderas → Reseñas Google) y deja anotado en la venta cuándo se pidió.
+ */
+function AskForReviewButton({
+  saleId,
+  clientName,
+  phone,
+  requestedAt,
+}: {
+  saleId?: string | null;
+  clientName: string;
+  phone: string;
+  requestedAt?: unknown;
+}) {
+  const firestore = useFirestore();
+  const { summary, loading } = useGoogleReviewsSummary();
+  const [justRequested, setJustRequested] = useState<Date | null>(null);
+  const url = effectiveReviewUrl(summary);
+  const number = whatsappNumber(phone);
+  const requested = justRequested ?? toDateSafe(requestedAt);
+
+  const ask = async () => {
+    if (!url || !number) return;
+    window.open(
+      `https://wa.me/${number}?text=${encodeURIComponent(reviewRequestMessage(clientName, url))}`,
+      "_blank"
+    );
+    setJustRequested(new Date());
+    if (!saleId) return;
+    try {
+      await updateDoc(doc(firestore, collections.SALES, saleId), {
+        reviewRequestedAt: serverTimestamp(),
+      });
+    } catch (e) {
+      console.error("Error anotando el pedido de reseña:", e);
+    }
+  };
+
+  const disabledReason = !number
+    ? "La venta no tiene un teléfono válido"
+    : !url
+      ? "Falta cargar el link en Banderas → Reseñas Google"
+      : undefined;
+
+  return (
+    <div className="mt-2 flex flex-wrap items-center gap-2 border-t pt-2">
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        className="border-green-200 text-green-700 hover:bg-green-50 hover:text-green-800"
+        disabled={loading || !!disabledReason}
+        title={disabledReason}
+        onClick={ask}
+      >
+        <Star className="mr-1.5 h-4 w-4" />
+        Pedir reseña por WhatsApp
+      </Button>
+      {requested ? (
+        <span className="text-xs text-muted-foreground">
+          Pedida el {requested.toLocaleDateString("es-AR", { day: "2-digit", month: "2-digit", year: "numeric" })}
+        </span>
+      ) : (
+        !loading &&
+        disabledReason && <span className="text-xs text-muted-foreground">{disabledReason}</span>
+      )}
     </div>
   );
 }

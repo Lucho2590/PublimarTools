@@ -28,6 +28,7 @@ import {
   Headphones,
   LucideIcon,
   Inbox,
+  Star,
 } from "lucide-react";
 
 export interface NavItem {
@@ -94,6 +95,11 @@ export const navConfig: NavItem[] = [
         name: "Compras",
         href: "/publimar/banderas/compras",
         icon: Truck,
+      },
+      {
+        name: "Reseñas Google",
+        href: "/publimar/banderas/resenas",
+        icon: Star,
       },
       {
         name: "Tienda Online",

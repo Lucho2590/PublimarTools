@@ -172,6 +172,8 @@ export interface TSale {
   quoteId?: string;
   /** Pedido del agente de WhatsApp del que salió (whatsappOrders). */
   whatsappOrderId?: string;
+  /** Cuándo se le pidió reseña de Google por WhatsApp (botón del detalle). */
+  reviewRequestedAt?: unknown;
   // Sistema de devoluciones y cambios
   returns?: TReturn[];         // Historial de devoluciones y cambios
   totalReturned?: number;      // Total devuelto (suma de refundAmount)
