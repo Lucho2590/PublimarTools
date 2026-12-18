@@ -2182,6 +2182,7 @@ export function SaleDetailsModal({
                             <p className="font-medium">Cliente:</p>
                             <SaleClientInfo
                               sale={typedSale}
+                              saleId={saleId}
                               client={
                                 typedSale.clientId
                                   ? (clients as TClient[] | undefined)?.find(

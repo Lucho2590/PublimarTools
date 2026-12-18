@@ -59,6 +59,13 @@ const collections = {
   WHATSAPP_WEBHOOK_EVENTS: "whatsappWebhookEvents",
   /** Arbolito navideño de cada usuario: doc id = `${uid}_${temporada}`. */
   CHRISTMAS_TREES: "christmasTrees",
+  // Reseñas del Perfil de empresa de Google. Ver src/lib/googleReviews/*.
+  /** Conexión con Google (token cifrado). Solo el servidor; nunca público. */
+  GOOGLE_INTEGRATION: "googleIntegration",
+  /** Copia de las reseñas (doc id = reviewId de Google). La lee la web. */
+  GOOGLE_REVIEWS: "googleReviews",
+  /** Doc "main": promedio, total y link para dejar reseña. La lee la web. */
+  GOOGLE_REVIEWS_SUMMARY: "googleReviewsSummary",
 } as const;
 
 export default collections;

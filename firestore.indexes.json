@@ -134,6 +134,14 @@
         { "fieldPath": "templateName", "order": "ASCENDING" },
         { "fieldPath": "createdAt", "order": "DESCENDING" }
       ]
+    },
+    {
+      "collectionGroup": "googleReviews",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "showOnWeb", "order": "ASCENDING" },
+        { "fieldPath": "createTime", "order": "DESCENDING" }
+      ]
     }
   ],
   "fieldOverrides": []
